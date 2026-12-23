@@ -3,5 +3,5 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "safetensors",
     visibility = ["//visibility:public"],
-    deps = ["@rattle//library/std", "//json_codec", "//json_shape"],
+    deps = ["@rattle//library/std", "//json_codec", "//json_number", "//json_shape", "//json_text", "//serde_json"],
 )

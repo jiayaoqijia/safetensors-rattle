@@ -1,0 +1,147 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `serialize` lays down: each tensor's bytes after the last, and offsets that say where.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, ltb, not, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.safetensors.specs.Format use
+    Bytes, Shown, fits as fits_, lay, shown, size_of, slice, views, walk
+from Rattle.safetensors.types use InvalidOffset as InvalidOffset_, SafeTensorError, TensorInfo, TensorView
+from RattleGenerated.Prelude use drop, take
+from native.List use drop_left, length-append, take_left
+from native.Nat use div-add-mod, mod-lt, mul-add-div, mul-add-mod_self_left
+from native.Bits use two-pow-pos
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- Where each tensor goes, from `off` on.
+abbrev pub placed : ℕ → List (Bytes × TensorView) → List (Bytes × TensorInfo)
+placed _ [] = []
+placed off (x ∷ xs) =
+    (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) })
+      ∷ placed (off + length x.1.data.now) xs
+
+-- Their bytes, one after the other.
+abbrev pub datas : List (Bytes × TensorView) → Bytes
+datas [] = []
+datas (x ∷ xs) = x.1.data.now ++ datas xs
+
+-- Each end stays below 2^64.
+abbrev pub Bounds : ℕ → List (Bytes × TensorView) → Type 0
+Bounds _ [] = ⊤
+Bounds off (x ∷ xs) = (off + length x.1.data.now < 2 ^ 64) × Bounds (off + length x.1.data.now) xs
+
+pub lay-some : (off : ℕ) (infos : List (Bytes × TensorInfo)) (body : Bytes) (xs : List (Bytes × TensorView))
+    (r : List (Bytes × TensorInfo) × Bytes) → lay off infos body xs ≡ Some r
+    → (r.0 ≡ infos ++ placed off xs) × (r.1 ≡ body ++ datas xs) × Bounds off xs
+lay-some off infos body [] r e =
+    let same : Some (infos, body) ≡ Some r = e in
+    let pair : (infos, body) ≡ r = cc (same) in
+    let r0 : r.0 ≡ infos ++ [] = sym (ap (λ (p : List (Bytes × TensorInfo) × Bytes). p.0) pair) ∙ sym (append-nil infos) in
+    let r1 : r.1 ≡ body ++ [] = sym (ap (λ (p : List (Bytes × TensorInfo) × Bytes). p.1) pair) ∙ sym (append-nil body) in
+    (r0, r1, tt)
+lay-some off infos body (x ∷ xs) r e =
+    go (ltb (off + length x.1.data.now) (2 ^ 64)) refl e
+      (lay-some (off + length x.1.data.now)
+        (infos ++ [ (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) }) ])
+        (body ++ x.1.data.now) xs r)
+  where
+    go : (c : Bool) → ltb (off + length x.1.data.now) (2 ^ 64) ≡ c
+        → cond c (lay (off + length x.1.data.now)
+            (infos ++ [ (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) }) ])
+            (body ++ x.1.data.now) xs) None ≡ Some r
+        → (lay (off + length x.1.data.now)
+            (infos ++ [ (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) }) ])
+            (body ++ x.1.data.now) xs ≡ Some r
+          → (r.0 ≡ (infos ++ [ (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) }) ])
+                ++ placed (off + length x.1.data.now) xs)
+            × (r.1 ≡ (body ++ x.1.data.now) ++ datas xs) × Bounds (off + length x.1.data.now) xs)
+        → (r.0 ≡ infos ++ placed off (x ∷ xs)) × (r.1 ≡ body ++ datas (x ∷ xs)) × Bounds off (x ∷ xs)
+    go false _ bad _ = absurd (cc (bad))
+    go true c rest rec =
+      let info : Bytes × TensorInfo = (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) }) in
+      let next = rec rest in
+      ( next.0 ∙ append_assoc infos [ info ] (placed (off + length x.1.data.now) xs),
+        next.1 ∙ append_assoc body x.1.data.now (datas xs),
+        (grind (c), next.2) )
+
+-- The bytes between a tensor's offsets are its own.
+pub between-middle : (pre d rest : Bytes) → between (pre ++ (d ++ rest)) (length pre) (length pre + length d) ≡ d
+between-middle pre d rest =
+    let whole : pre ++ (d ++ rest) ≡ (pre ++ d) ++ rest = sym (append_assoc pre d rest) in
+    let len : length pre + length d ≡ length (pre ++ d) = sym (length-append pre d) in
+    ap (λ l. drop_b (length pre) (take_b (length pre + length d) l)) whole
+      ∙ ap (λ n. drop_b (length pre) (take_b n ((pre ++ d) ++ rest))) len
+      ∙ ap (drop_b (length pre)) (take_left (pre ++ d) rest)
+      ∙ drop_left pre d
+  where
+    take_b : ℕ → Bytes → Bytes
+    take_b n l = take n l
+    drop_b : ℕ → Bytes → Bytes
+    drop_b n l = drop n l
+
+pub views-placed : (pre : Bytes) (xs : List (Bytes × TensorView))
+    → views (pre ++ datas xs) (placed (length pre) xs) ≡ shown xs
+views-placed pre [] = refl
+views-placed pre (x ∷ xs) =
+    let d = x.1.data.now in
+    let whole : pre ++ (d ++ datas xs) ≡ (pre ++ d) ++ datas xs = sym (append_assoc pre d (datas xs)) in
+    let len : length pre + length d ≡ length (pre ++ d) = sym (length-append pre d) in
+    let rest : views (pre ++ (d ++ datas xs)) (placed (length pre + length d) xs) ≡ shown xs =
+      ap (λ l. views l (placed (length pre + length d) xs)) whole
+        ∙ ap (λ n. views ((pre ++ d) ++ datas xs) (placed n xs)) len
+        ∙ views-placed (pre ++ d) xs in
+    λ i. (x.0, x.1.dtype, x.1.shape, between-middle pre d (datas xs) i) ∷ rest i
+
+-- A walk that ends well: each tensor starts where the last ended, and has the size its type and shape need.
+pub walk-ok-cons : (s w : ℕ) (p : Bytes × TensorInfo) (ps : List (Bytes × TensorInfo)) → walk s (p ∷ ps) ≡ Ok w
+    → (p.1.data_offsets.0 ≡ s) × (p.1.data_offsets.0 ≤ p.1.data_offsets.1)
+      × (size_of p.1 ≡ Ok (p.1.data_offsets.1 - p.1.data_offsets.0)) × (walk p.1.data_offsets.1 ps ≡ Ok w)
+walk-ok-cons s w p ps e = go (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) refl (size_of p.1) refl e
+  where
+    go : (c : Bool) → (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ c
+        → (z : Result ℕ SafeTensorError) → size_of p.1 ≡ z
+        → cond c (Err (InvalidOffset_ p.0)) (fits_ p.1 z (walk p.1.data_offsets.1 ps)) ≡ Ok w
+        → (p.1.data_offsets.0 ≡ s) × (p.1.data_offsets.0 ≤ p.1.data_offsets.1)
+          × (size_of p.1 ≡ Ok (p.1.data_offsets.1 - p.1.data_offsets.0)) × (walk p.1.data_offsets.1 ps ≡ Ok w)
+    go true _ _ _ bad = absurd (cc (bad))
+    go false c (Err x) _ bad = absurd (cc (bad))
+    go false c (Ok size) z ok =
+      let checks : eqb (p.1.data_offsets.1 - p.1.data_offsets.0) size ≡ true =
+        elim (eqb (p.1.data_offsets.1 - p.1.data_offsets.0) size) as (λ b. eqb (p.1.data_offsets.1 - p.1.data_offsets.0) size ≡ b → b ≡ true) [
+          | true ↦ λ _. refl | false ↦ λ f. absurd (grind_qf only (ok, f)) ] refl in
+      let rest : walk p.1.data_offsets.1 ps ≡ Ok w = grind_qf only (ok, checks) in
+      (grind (c), grind (c), z ∙ ap Ok (grind (checks)), rest)
+
+pub walk-nil : (s w : ℕ) → walk s [] ≡ Ok w → s ≡ w
+walk-nil s w e = cc (e)
+
+pub walk-placed : (s w : ℕ) (xs : List (Bytes × TensorView)) → walk s (placed s xs) ≡ Ok w → w ≡ s + length (datas xs)
+walk-placed s w [] e = sym (walk-nil s w e) ∙ omega
+walk-placed s w (x ∷ xs) e =
+    let head : Bytes × TensorInfo = (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (s, s + length x.1.data.now) }) in
+    let step = walk-ok-cons s w head (placed (s + length x.1.data.now) xs) e in
+    let rest = walk-placed (s + length x.1.data.now) w xs step.3 in
+    rest ∙ grind (length-append x.1.data.now (datas xs))
+
+-- Eight bytes of a number below 2^64 read back as it.
+pub le-round : (k n : ℕ) → n < 2 ^ (8 * k) → of_little_endian (little_endian k n) ≡ n
+le-round zero n small = omega
+le-round (suc k) n small =
+    let m = 2 ^ (8 * k) in
+    let up : 2 ^ (8 * suc k) ≡ 256 * m = step-pow k in
+    let q : n / 256 < m = grind (small, up) in
+    let back = le-round k (n / 256) q in
+    grind (back, div-add-mod n 256)
+  where
+    step-pow : (j : ℕ) → 2 ^ (8 * suc j) ≡ 256 * 2 ^ (8 * j)
+    step-pow j = let e : 8 * suc j ≡ 8 + 8 * j = omega in ap (λ x. 2 ^ x) e ∙ grind
+
+pub length-le : (k n : ℕ) → length (little_endian k n) ≡ k
+length-le zero n = refl
+length-le (suc k) n = grind (length-le k (n / 256))

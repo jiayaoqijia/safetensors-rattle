@@ -1,0 +1,528 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `serialize` writes, `read_metadata` reads back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, ltb, not, take, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, and_then, is_eq, list_cmp, list_eq, nat_cmp
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_cmp
+from Rattle.std.specs.Collections.BTree use Ascends, Each
+from Rattle.safetensors.specs.Format use
+    Bytes, Shown, file_key, in_file_order, is_utf8, keyed, metadata_key, shown, sorted, sorted_pairs, table, tagged,
+    values, views, both_texts, list_cmp_bytes, strings, texts_of, place_key as place_key_, rank as rank_, slice as slice_
+from Rattle.safetensors.types use TensorInfo, TensorView
+from Rattle.safetensors.specs.Lemmas.Order use
+    Distinct, In, Moved, absent, ascends-distinct, ascends-same, ascends-values, cons, distinct-moved, each-in, each-of,
+    each-table, in-values, in-values-of, moved-in, moved-symm, moved-values, nil, swap, table-ascends, table-moved,
+    trans
+from Rattle.safetensors.specs.Lemmas.Place use key-names, then-eq
+from Rattle.safetensors.specs.Lemmas.Laying use placed
+from RattleGenerated.Prelude use ◌&&◌
+from Rattle.safetensors.specs.Lemmas.Json use Named, Texts
+from Rattle.safetensors.specs.Lemmas.Reading use Fit, Small
+from Rattle.safetensors.specs.Lemmas.Layout use All
+from Rattle.safetensors.specs.Lemmas.Laying use Bounds
+from std.Option use none, some
+from Rattle.json_codec.specs use write
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.safetensors.specs.Format use
+    accepted, by_place, frame, header_tokens, lay, meta_of, padded, parse, read_metadata, run, serialize, sorted_meta,
+    start, walk
+from Rattle.safetensors.types use Machine, Metadata, SafeTensorError
+from Rattle.safetensors.specs.Format use Token, tokens_of
+from Rattle.safetensors.specs.Lemmas.Json use MetaTexts
+from Rattle.safetensors.specs.Lemmas.Reading use flag, listed
+from Rattle.safetensors.specs.Lemmas.Laying use le-round, length-le
+from native.List use drop_left, length-append, take_left
+from std.List use Perm, append_assoc
+use std.List.Perm
+from Rattle.safetensors.specs.Lemmas.Order use moved-path
+from Rattle.safetensors.specs.Lemmas.Laying use datas, lay-some, views-placed, walk-nil, walk-placed
+from Rattle.safetensors.specs.Lemmas.Place use Placing, placing-step, tagged-keyed, values-keyed
+from Rattle.safetensors.specs.Lemmas.Order use table-ind
+from Rattle.safetensors.specs.Lemmas.Reading use header-run
+from Rattle.safetensors.specs.Lemmas.Json use header-parse
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- No two names are the same.
+abbrev pub Unique : {V : Type 0} → List (Bytes × V) → Type 0
+Unique l = Distinct text_total l
+
+pub exact : (x y : Bytes) → list_cmp nat_cmp x y ≡ Equal → x ≡ y
+exact x y e = same_if_list_cmp nat_cmp x y e (λ a b f. grind (f))
+
+-- ---- Keys of places
+
+pub absent-keyed : (n : Bytes) (t : TensorInfo) (l : List (Bytes × TensorInfo)) → absent text_total n l ≡ true
+    → absent text_total (place_key_ n t) (keyed l) ≡ true
+absent-keyed n t [] _ = refl
+absent-keyed n t (p ∷ ps) ok =
+    let rest = absent-keyed n t ps (grind_qf only (ok)) in
+    go (is_eq (list_cmp nat_cmp (place_key_ n t) (place_key_ p.0 p.1))) refl rest
+  where
+    go : (b : Bool) → is_eq (list_cmp nat_cmp (place_key_ n t) (place_key_ p.0 p.1)) ≡ b
+        → absent text_total (place_key_ n t) (keyed ps) ≡ true
+        → absent text_total (place_key_ n t) (keyed (p ∷ ps)) ≡ true
+    go true e _ = absurd (grind_qf only (ok, key-names n p.0 t p.1 e))
+    go false e rest = grind_qf only (e, rest)
+
+pub distinct-keyed : (l : List (Bytes × TensorInfo)) → Distinct text_total l → Distinct text_total (keyed l)
+distinct-keyed [] _ = tt
+distinct-keyed (p ∷ ps) d = (absent-keyed p.0 p.1 ps d.0, distinct-keyed ps d.1)
+
+pub keyed-moved : {a b : List (Bytes × TensorInfo)} → Moved a b → Moved (keyed a) (keyed b)
+keyed-moved nil = nil
+keyed-moved (cons x m) = cons (place_key_ x.0 x.1, x) (keyed-moved m)
+keyed-moved (swap x y l) = swap (place_key_ x.0 x.1, x) (place_key_ y.0 y.1, y) (keyed l)
+keyed-moved (trans m n) = trans (keyed-moved m) (keyed-moved n)
+
+-- ---- Sorting by a key that orders names
+
+pub values-tagged : {V : Type 0} (key : Bytes × V → Bytes) (l : List (Bytes × V)) → values (tagged key l) ≡ l
+values-tagged key [] = refl
+values-tagged key (x ∷ xs) = ap (λ r. x ∷ r) (values-tagged key xs)
+
+mod _ {V : Type 0} (key : Bytes × V → Bytes)
+    (names : (a b : Bytes × V) → is_eq (list_cmp nat_cmp (key a) (key b)) ≡ true → is_eq (list_cmp nat_cmp a.0 b.0) ≡ true) where
+  pub absent-tagged : (a : Bytes × V) (l : List (Bytes × V)) → absent text_total a.0 l ≡ true
+      → absent text_total (key a) (tagged key l) ≡ true
+  absent-tagged a [] _ = refl
+  absent-tagged a (y ∷ ys) ok =
+      go (is_eq (list_cmp nat_cmp (key a) (key y))) refl (absent-tagged a ys (grind_qf only (ok)))
+    where
+      go : (b : Bool) → is_eq (list_cmp nat_cmp (key a) (key y)) ≡ b
+          → absent text_total (key a) (tagged key ys) ≡ true → absent text_total (key a) (tagged key (y ∷ ys)) ≡ true
+      go true e _ = absurd (grind_qf only (ok, names a y e))
+      go false e rest = grind_qf only (e, rest)
+
+  pub distinct-tagged : (l : List (Bytes × V)) → Unique l → Distinct text_total (tagged key l)
+  distinct-tagged [] _ = tt
+  distinct-tagged (x ∷ xs) d = (absent-tagged x xs d.0, distinct-tagged xs d.1)
+
+  pub sorted-moved : (l : List (Bytes × V)) → Unique l → Moved (sorted key l) l
+  sorted-moved l d =
+    let T = tagged key l in
+    let out = table-moved text_total [] T tt
+      (each-of text_total (λ (x : Bytes × (Bytes × V)). absent {V = Bytes × V} text_total x.0 [] ≡ true) T (λ _ _. refl)) (distinct-tagged l d) in
+    subst (λ r. Moved (sorted key l) r) (values-tagged key l) (moved-values out.moved)
+
+pub file-names : (a b : Bytes × TensorView) → is_eq (list_cmp nat_cmp (file_key a) (file_key b)) ≡ true
+    → is_eq (list_cmp nat_cmp a.0 b.0) ≡ true
+file-names a b e = then-eq (nat_cmp (21 - rank_ a.1.dtype) (21 - rank_ b.1.dtype)) (list_cmp nat_cmp a.0 b.0) e
+
+pub in-file-moved : (xs : List (Bytes × TensorView)) → Unique xs → Moved (in_file_order xs) xs
+in-file-moved xs d =
+    let first = sorted-moved (λ (x : Bytes × TensorView). x.0) (λ a b e. e) xs d in
+    let d1 = distinct-moved text_total (moved-symm first) d in
+    trans (sorted-moved file_key file-names (sorted (λ (x : Bytes × TensorView). x.0) xs) d1) first
+
+pub shown-moved : {a b : List (Bytes × TensorView)} → Moved a b → Moved (shown a) (shown b)
+shown-moved nil = nil
+shown-moved (cons x m) = cons (x.0, x.1.dtype, x.1.shape, x.1.data.now) (shown-moved m)
+shown-moved (swap x y l) = swap (x.0, x.1.dtype, x.1.shape, x.1.data.now) (y.0, y.1.dtype, y.1.shape, y.1.data.now) (shown l)
+shown-moved (trans m n) = trans (shown-moved m) (shown-moved n)
+
+pub views-moved : (body : Bytes) {a b : List (Bytes × TensorInfo)} → Moved a b → Moved (views body a) (views body b)
+views-moved body nil = nil
+views-moved body (cons x m) = cons (x.0, x.1.dtype, x.1.shape, slice_ body x.1) (views-moved body m)
+views-moved body (swap x y l) =
+    swap (x.0, x.1.dtype, x.1.shape, slice_ body x.1) (y.0, y.1.dtype, y.1.shape, slice_ body y.1) (views body l)
+views-moved body (trans m n) = trans (views-moved body m) (views-moved body n)
+
+pub each-moved : {A : Type 0} (P : A → Type 0) {a b : List A} → Moved a b → Each P a → Each P b
+each-moved P nil e = e
+each-moved P (cons x m) e = (e.0, each-moved P m e.1)
+each-moved P (swap x y l) e = (e.1.0, (e.0, e.1.1))
+each-moved P (trans m n) e = each-moved P n (each-moved P m e)
+
+-- ---- Where the writer places the tensors
+
+-- A name of text, not `__metadata__`, and dimensions that fit in a `usize`.
+abbrev pub Plain : Bytes × TensorView → Type 0
+Plain x = (is_utf8 x.0 ≡ true) × (list_eq eqb x.0 metadata_key ≡ false) × Small x.1.shape
+
+pub absent-placed : (k : Bytes) (off : ℕ) (ys : List (Bytes × TensorView))
+    → absent text_total k (placed off ys) ≡ absent text_total k ys
+absent-placed k off [] = refl
+absent-placed k off (y ∷ ys) =
+    ap (λ r. not (is_eq (list_cmp nat_cmp k y.0)) && r) (absent-placed k (off + length y.1.data.now) ys)
+
+pub distinct-placed : (off : ℕ) (ys : List (Bytes × TensorView)) → Unique ys → Unique (placed off ys)
+distinct-placed off [] _ = tt
+distinct-placed off (y ∷ ys) d =
+    (absent-placed y.0 (off + length y.1.data.now) ys ∙ d.0, distinct-placed (off + length y.1.data.now) ys d.1)
+
+pub fit-placed : (off : ℕ) (ys : List (Bytes × TensorView)) → Each Plain ys → Bounds off ys → All Fit (placed off ys)
+fit-placed off [] _ _ = tt
+fit-placed off (y ∷ ys) plain bounds =
+    ((plain.0.1, plain.0.2, omega (bounds.0), bounds.0), fit-placed (off + length y.1.data.now) ys plain.1 bounds.1)
+
+pub named-placed : (off : ℕ) (ys : List (Bytes × TensorView)) → Each Plain ys → Named (placed off ys)
+named-placed off [] _ = tt
+named-placed off (y ∷ ys) plain = (plain.0.0, named-placed (off + length y.1.data.now) ys plain.1)
+
+pub fit-bounds : (l : List (Bytes × TensorInfo)) → All Fit l
+    → Each (λ (p : Bytes × TensorInfo). (p.1.data_offsets.0 < 2 ^ 64) × (p.1.data_offsets.1 < 2 ^ 64)) l
+fit-bounds [] _ = tt
+fit-bounds (p ∷ ps) fit = ((fit.0.2, fit.0.3), fit-bounds ps fit.1)
+
+pub named-each : {V : Type 0} (l : List (Bytes × V)) → Named l → Each (λ (p : Bytes × V). is_utf8 p.0 ≡ true) l
+named-each [] _ = tt
+named-each (p ∷ ps) n = (n.0, named-each ps n.1)
+
+pub keyed-each : (l : List (Bytes × TensorInfo)) → Each (λ (p : Bytes × TensorInfo). is_utf8 p.0 ≡ true) l
+    → Each (λ (en : Bytes × (Bytes × TensorInfo)). is_utf8 en.1.0 ≡ true) (keyed l)
+keyed-each [] _ = tt
+keyed-each (p ∷ ps) e = (e.0, keyed-each ps e.1)
+
+-- ---- The reader's strings
+
+pub texts-of-some : {V : Type 0} (T : List (Bytes × (Bytes × V)))
+    → Each (λ (en : Bytes × (Bytes × V)). is_utf8 en.1.0 ≡ true) T → texts_of T ≡ Some (values T)
+texts-of-some [] _ = refl
+texts-of-some (en ∷ rest) e = grind_qf only (e.0, texts-of-some rest e.1)
+
+pub texts-of-values : {V : Type 0} (T : List (Bytes × (Bytes × V))) (r : List (Bytes × V)) → texts_of T ≡ Some r
+    → r ≡ values T
+texts-of-values [] r e = sym (cc (e))
+texts-of-values {V} (en ∷ rest) r e = go (is_utf8 en.1.0) refl (texts_of rest) refl (texts-of-values rest)
+  where
+    go : (b : Bool) → is_utf8 en.1.0 ≡ b → (t : Option (List (Bytes × V))) → texts_of rest ≡ t
+        → ((q : List (Bytes × V)) → texts_of rest ≡ Some q → q ≡ values rest) → r ≡ values (en ∷ rest)
+    go false f _ _ _ = absurd (grind_qf only (e, f))
+    go true f None t _ = absurd (grind_qf only (e, f, t))
+    go true f (Some q) t rec =
+      let same : Some (en.1 ∷ q) ≡ Some r = sym (grind_qf only (e, f, t)) ∙ e in
+      let r-is : en.1 ∷ q ≡ r = cc (same) in
+      sym r-is ∙ ap (λ l. en.1 ∷ l) (rec q t)
+
+abbrev pub Pair : Bytes × Bytes → Type 0
+Pair p = (is_utf8 p.0 ≡ true) × (is_utf8 p.1 ≡ true)
+
+pub texts-each : (l : List (Bytes × Bytes)) → Texts l → Each Pair l
+texts-each [] _ = tt
+texts-each (p ∷ ps) t = ((t.0, t.1), texts-each ps t.2)
+
+pub each-texts : (l : List (Bytes × Bytes)) → Each Pair l → Texts l
+each-texts [] _ = tt
+each-texts (p ∷ ps) e = (e.0.0, e.0.1, each-texts ps e.1)
+
+pub tagged-each : {V : Type 0} (P : Bytes × V → Type 0) (key : Bytes × V → Bytes) (l : List (Bytes × V)) → Each P l
+    → Each (λ (en : Bytes × (Bytes × V)). P en.1) (tagged key l)
+tagged-each P key [] _ = tt
+tagged-each P key (x ∷ xs) e = (e.0, tagged-each P key xs e.1)
+
+pub tagged-keys : {V : Type 0} (l : List (Bytes × V))
+    → Each (λ (en : Bytes × (Bytes × V)). en.1.0 ≡ en.0) (tagged (λ (x : Bytes × V). x.0) l)
+tagged-keys [] = tt
+tagged-keys (x ∷ xs) = (refl, tagged-keys xs)
+
+pub values-each : {V : Type 0} (P : Bytes × V → Type 0) (T : List (Bytes × (Bytes × V)))
+    → Each (λ (en : Bytes × (Bytes × V)). P en.1) T → Each P (values T)
+values-each P [] _ = tt
+values-each P (en ∷ rest) e = (e.0, values-each P rest e.1)
+
+pub both-texts-some : (l : List (Bytes × Bytes)) → Texts l → both_texts l ≡ Some l
+both-texts-some [] _ = refl
+both-texts-some (p ∷ ps) t = grind_qf only (t.0, t.1, both-texts-some ps t.2)
+
+mod _ (ps : List (Bytes × Bytes)) where
+  abbrev T : List (Bytes × (Bytes × Bytes))
+  T = table list_cmp_bytes [] (tagged (λ (x : Bytes × Bytes). x.0) ps)
+
+  pub sorted-ascends : Ascends (list_cmp nat_cmp) (sorted_pairs ps)
+  sorted-ascends =
+    let P = λ (en : Bytes × (Bytes × Bytes)). en.1.0 ≡ en.0 in
+    ascends-values T (table-ascends text_total exact [] (tagged (λ (x : Bytes × Bytes). x.0) ps) tt)
+      (each-of text_total P T (each-table text_total exact P (tagged (λ (x : Bytes × Bytes). x.0) ps) (tagged-keys ps)))
+
+  pub sorted-texts : Texts ps → Texts (sorted_pairs ps)
+  sorted-texts t =
+    let Q = λ (en : Bytes × (Bytes × Bytes)). Pair en.1 in
+    each-texts (sorted_pairs ps) (values-each Pair T (each-of text_total Q T
+      (each-table text_total exact Q (tagged (λ (x : Bytes × Bytes). x.0) ps)
+        (tagged-each Pair (λ (x : Bytes × Bytes). x.0) ps (texts-each ps t)))))
+
+  pub table-sorted : table list_cmp_bytes [] (sorted_pairs ps) ≡ sorted_pairs ps
+  table-sorted =
+    let S = sorted_pairs ps in
+    let d = ascends-distinct text_total S sorted-ascends in
+    let out = table-moved text_total [] S tt
+      (each-of text_total (λ (x : Bytes × Bytes). absent {V = Bytes} text_total x.0 [] ≡ true) S (λ _ _. refl)) d in
+    ascends-same text_total (table list_cmp_bytes [] S) S out.ascends sorted-ascends
+      (moved-in out.moved) (moved-in (moved-symm out.moved))
+
+  pub strings-sorted : Texts ps → strings (sorted_pairs ps) ≡ Some (sorted_pairs ps)
+  strings-sorted t = ap both_texts table-sorted ∙ both-texts-some (sorted_pairs ps) (sorted-texts t)
+
+-- ---- The writer's parts
+
+abbrev pub header_of : Option (List (Bytes × Bytes)) → List (Bytes × TensorInfo) → Bytes
+header_of meta infos = padded (write (header_tokens (sorted_meta meta) infos))
+
+pub serialize-parts : (xs : List (Bytes × TensorView)) (meta : Option (List (Bytes × Bytes))) (file : Bytes)
+    → serialize xs meta ≡ Ok file
+    → (laid : List (Bytes × TensorInfo) × Bytes) × (lay 0 [] [] (in_file_order xs) ≡ Some laid)
+      × (w : ℕ) × (walk 0 laid.0 ≡ Ok w) × (ltb 100000000 (length (header_of meta laid.0)) ≡ false)
+      × (file ≡ little_endian 8 (length (header_of meta laid.0)) ++ header_of meta laid.0 ++ laid.1)
+serialize-parts xs meta file ok = go (lay 0 [] [] (in_file_order xs)) refl
+  where
+    go : (r : Option (List (Bytes × TensorInfo) × Bytes)) → lay 0 [] [] (in_file_order xs) ≡ r
+        → (laid : List (Bytes × TensorInfo) × Bytes) × (lay 0 [] [] (in_file_order xs) ≡ Some laid)
+          × (w : ℕ) × (walk 0 laid.0 ≡ Ok w) × (ltb 100000000 (length (header_of meta laid.0)) ≡ false)
+          × (file ≡ little_endian 8 (length (header_of meta laid.0)) ++ header_of meta laid.0 ++ laid.1)
+    go None e = absurd (grind_qf only (ok, e))
+    go (Some laid) e = walked (walk 0 laid.0) refl (ltb 100000000 (length (header_of meta laid.0))) refl
+      where
+        walked : (r : Result ℕ SafeTensorError) → walk 0 laid.0 ≡ r → (b : Bool)
+            → ltb 100000000 (length (header_of meta laid.0)) ≡ b
+            → (laid' : List (Bytes × TensorInfo) × Bytes) × (lay 0 [] [] (in_file_order xs) ≡ Some laid')
+              × (w : ℕ) × (walk 0 laid'.0 ≡ Ok w) × (ltb 100000000 (length (header_of meta laid'.0)) ≡ false)
+              × (file ≡ little_endian 8 (length (header_of meta laid'.0)) ++ header_of meta laid'.0 ++ laid'.1)
+        walked (Err x) wr _ _ = absurd (grind_qf only (ok, e, wr))
+        walked (Ok w) wr true big = absurd (grind_qf only (ok, e, wr, big))
+        walked (Ok w) wr false big =
+          let same : Ok (little_endian 8 (length (header_of meta laid.0)) ++ header_of meta laid.0 ++ laid.1) ≡ Ok file =
+            sym (grind_qf only (e, wr, big)) ∙ ok in
+          (laid, e, w, wr, big, sym (cc (same)))
+
+-- ---- The reader's steps
+
+pub frame-of : (h body : Bytes) → ltb 100000000 (length h) ≡ false
+    → (frame (little_endian 8 (length h) ++ h ++ body) ≡ Ok (length h))
+      × (take (length h) (drop 8 (little_endian 8 (length h) ++ h ++ body)) ≡ h)
+      × (drop (8 + length h) (little_endian 8 (length h) ++ h ++ body) ≡ body)
+      × (length (little_endian 8 (length h) ++ h ++ body) ≡ 8 + length h + length body)
+frame-of h body small =
+    let le = little_endian 8 (length h) in
+    let n8 : length le ≡ 8 = length-le 8 (length h) in
+    let whole : le ++ h ++ body ≡ le ++ (h ++ body) = append_assoc le h body in
+    let front : take 8 (le ++ h ++ body) ≡ le =
+      ap (take 8) whole ∙ ap (λ k. take k (le ++ (h ++ body))) (sym n8) ∙ take_left le (h ++ body) in
+    let below : length h < 2 ^ (8 * 8) = grind (small) in
+    let value : of_little_endian (take 8 (le ++ h ++ body)) ≡ length h = ap of_little_endian front ∙ le-round 8 (length h) below in
+    let after : drop 8 (le ++ h ++ body) ≡ h ++ body =
+      ap (drop 8) whole ∙ ap (λ k. drop k (le ++ (h ++ body))) (sym n8) ∙ drop_left le (h ++ body) in
+    let len : length (le ++ h ++ body) ≡ 8 + length h + length body =
+      grind (length-append (le ++ h) body, length-append le h, n8) in
+    let lh : length (le ++ h) ≡ 8 + length h = grind (length-append le h, n8) in
+    ( grind_qf only (value, len, small, lt-false (length (le ++ h ++ body) - 8) (length h) (omega (len)),
+        lt-false (length (le ++ h ++ body)) 8 (omega (len))),
+      ap (take (length h)) after ∙ take_left h body,
+      ap (λ k. drop k (le ++ h ++ body)) (sym lh) ∙ drop_left (le ++ h) body,
+      len )
+  where
+    lt-false : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+    lt-false a b le = grind (le)
+
+pub read-of : (b : Bytes) (n : ℕ) (md : Metadata) (w : ℕ) → frame b ≡ Ok n → parse (take n (drop 8 b)) ≡ Ok md
+    → walk 0 md.tensors ≡ Ok w → eqb (w + 8 + n) (length b) ≡ true → read_metadata b ≡ Ok (n, md)
+read-of b n md w f p wk e = grind_qf only (f, p, wk, e)
+
+pub accepted-of : (m : Machine) (meta : Option (List (Bytes × Bytes))) (ts : List (Bytes × TensorInfo)) → m.mode ≡ 10
+    → meta_of m ≡ Some meta → by_place (table list_cmp_bytes [] m.members) ≡ Some ts
+    → accepted m ≡ Ok (record { metadata = meta; tensors = ts })
+accepted-of m meta ts mode mo bp = grind_qf only (mode, mo, bp)
+
+pub meta-of-sorted : (meta : Option (List (Bytes × Bytes))) (m : Machine) → m.meta_seen ≡ flag (sorted_meta meta)
+    → m.meta ≡ listed (sorted_meta meta) → MetaTexts meta → meta_of m ≡ Some (sorted_meta meta)
+meta-of-sorted None m seen _ _ = grind_qf only (seen)
+meta-of-sorted (Some ps) m seen pairs t = grind_qf only (seen, ap strings pairs ∙ strings-sorted ps t)
+
+pub meta-texts : (meta : Option (List (Bytes × Bytes))) → MetaTexts meta → MetaTexts (sorted_meta meta)
+meta-texts None _ = tt
+meta-texts (Some ps) t = sorted-texts ps t
+
+pub perm-of : {A : Type 0} {a b : List A} → Moved a b → Perm a b
+perm-of nil = Perm.nil
+perm-of (cons x m) = Perm.cons x (perm-of m)
+perm-of (swap x y l) = Perm.swap y x l
+perm-of (trans m n) = Perm.trans (perm-of m) (perm-of n)
+
+pub clear-nil : {V : Type 0} (l : List (Bytes × V)) → Each (λ (x : Bytes × V). absent {V = V} text_total x.0 [] ≡ true) l
+clear-nil [] = tt
+clear-nil (x ∷ xs) = (refl, clear-nil xs)
+
+-- ---- The round trip
+
+-- The round trip, with the tensors read back in some order.
+pub round-trip-moved : (xs : List (Bytes × TensorView)) (meta : Option (List (Bytes × Bytes))) (file : Bytes)
+    → Unique xs → Each Plain xs → MetaTexts meta → serialize xs meta ≡ Ok file
+    → (n : ℕ) × (md : Metadata) × (read_metadata file ≡ Ok (n, md)) × (md.metadata ≡ sorted_meta meta)
+      × Moved (views (drop (8 + n) file) md.tensors) (shown xs)
+round-trip-moved xs meta file d plain mt ok =
+    let parts = serialize-parts xs meta file ok in
+    let laid = parts.0 in
+    let w = parts.2 in
+    let ys = in_file_order xs in
+    let moved-ys : Moved ys xs = in-file-moved xs d in
+    let laid-is = lay-some 0 [] [] ys laid parts.1 in
+    let infos-is : laid.0 ≡ placed 0 ys = laid-is.0 in
+    let body-is : laid.1 ≡ datas ys = laid-is.1 in
+    let plain-ys : Each Plain ys = each-moved Plain (moved-symm moved-ys) plain in
+    let d-ys : Unique ys = distinct-moved text_total (moved-symm moved-ys) d in
+    let fit : All Fit laid.0 = subst (All Fit) (sym infos-is) (fit-placed 0 ys plain-ys laid-is.2) in
+    let named : Named laid.0 = subst Named (sym infos-is) (named-placed 0 ys plain-ys) in
+    let D0 : Unique laid.0 = subst Unique (sym infos-is) (distinct-placed 0 ys d-ys) in
+    let h = header_of meta laid.0 in
+    let fr = frame-of h laid.1 parts.4 in
+    let file-is = parts.5 in
+    let F = header-run (sorted_meta meta) laid.0 fit in
+    let parsed : parse h ≡ accepted F.0 =
+      header-parse (sorted_meta meta) laid.0 (meta-texts meta mt) named ∙ ap accepted F.1 in
+    let T1 = table list_cmp_bytes [] laid.0 in
+    let m1 = table-moved text_total [] laid.0 tt (clear-nil laid.0) D0 in
+    let DT1 : Distinct text_total T1 = distinct-moved text_total (moved-symm m1.moved) D0 in
+    let K1 = keyed T1 in
+    let K0 = keyed laid.0 in
+    let DK1 = distinct-keyed T1 DT1 in
+    let DK0 = distinct-keyed laid.0 D0 in
+    let m2 = table-moved text_total [] K1 tt (clear-nil K1) DK1 in
+    let m3 = table-moved text_total [] K0 tt (clear-nil K0) DK0 in
+    let km : Moved K1 K0 = keyed-moved m1.moved in
+    let T2 = table list_cmp_bytes [] K1 in
+    let T2' = table list_cmp_bytes [] K0 in
+    let same : T2 ≡ T2' = ascends-same text_total T2 T2' m2.ascends m3.ascends
+      (λ z is. moved-in (moved-symm m3.moved) z (moved-in km z (moved-in m2.moved z is)))
+      (λ z is. moved-in (moved-symm m2.moved) z (moved-in (moved-symm km) z (moved-in m3.moved z is))) in
+    let U0 = λ (p : Bytes × TensorInfo). is_utf8 p.0 ≡ true in
+    let U = λ (en : Bytes × (Bytes × TensorInfo)). is_utf8 en.1.0 ≡ true in
+    let u1 : Each U0 T1 = each-of text_total U0 T1 (each-table text_total exact U0 laid.0 (named-each laid.0 named)) in
+    let u2 : Each U T2 = each-of text_total U T2 (each-table text_total exact U K1 (keyed-each T1 u1)) in
+    let tensors-is : by_place (table list_cmp_bytes [] F.0.members) ≡ Some (values T2) =
+      ap (λ l. by_place (table list_cmp_bytes [] l)) F.5 ∙ texts-of-some T2 u2 in
+    let md : Metadata = record { metadata = sorted_meta meta; tensors = values T2 } in
+    let acc : accepted F.0 ≡ Ok md =
+      accepted-of F.0 (sorted_meta meta) (values T2) F.2 (meta-of-sorted meta F.0 F.3 F.4 mt) tensors-is in
+    let init : Placing w [] K0 =
+      (0, refl, ap (walk 0) (values-keyed laid.0) ∙ parts.3, tt, tt, tt, tagged-keyed laid.0 (fit-bounds laid.0 fit)) in
+    let P = table-ind text_total (Placing w) (λ a x rest asc s inv. placing-step w a x rest s inv) [] K0 tt
+      (clear-nil K0) DK0 init in
+    let e-w : P.0 ≡ w = walk-nil P.0 w P.2 in
+    let walked : walk 0 (values T2) ≡ Ok w = ap (λ l. walk 0 (values l)) same ∙ P.1 ∙ ap Ok e-w in
+    let w-is : w ≡ 0 + length (datas ys) = walk-placed 0 w ys (ap (walk 0) (sym infos-is) ∙ parts.3) in
+    let len-file : length file ≡ 8 + length h + length laid.1 = ap length file-is ∙ fr.3 in
+    let ends : eqb (w + 8 + length h) (length file) ≡ true = grind (w-is, ap length body-is, len-file) in
+    let fr-file : frame file ≡ Ok (length h) = ap frame file-is ∙ fr.0 in
+    let hdr : take (length h) (drop 8 file) ≡ h = ap (λ b. take (length h) (drop 8 b)) file-is ∙ fr.1 in
+    let par : parse (take (length h) (drop 8 file)) ≡ Ok md = ap parse hdr ∙ parsed ∙ acc in
+    let read = read-of file (length h) md w fr-file par walked ends in
+    let body : drop (8 + length h) file ≡ laid.1 = ap (drop (8 + length h)) file-is ∙ fr.2 in
+    let v3 : views laid.1 (values K0) ≡ shown ys =
+      ap (views laid.1) (values-keyed laid.0) ∙ ap (views laid.1) infos-is
+        ∙ ap (λ b. views b (placed 0 ys)) body-is ∙ views-placed [] ys in
+    let chain : Moved (views laid.1 (values T2)) (shown xs) =
+      trans (moved-path (ap (λ l. views laid.1 (values l)) same))
+        (trans (views-moved laid.1 (moved-values m3.moved)) (trans (moved-path v3) (shown-moved moved-ys))) in
+    let all : Moved (views (drop (8 + length h) file) (values T2)) (shown xs) =
+      subst (λ b. Moved (views b (values T2)) (shown xs)) (sym body) chain in
+    (length h, md, read, refl, all)
+
+-- Tensors with distinct names, none `__metadata__`, that `serialize` writes to a file: reading the file gives
+-- the same names, types, shapes and bytes, and the metadata sorted by key.
+pub round-trip : (xs : List (Bytes × TensorView)) (meta : Option (List (Bytes × Bytes))) (file : Bytes)
+    → Unique xs → Each Plain xs → MetaTexts meta → serialize xs meta ≡ Ok file
+    → (n : ℕ) × (md : Metadata) × (read_metadata file ≡ Ok (n, md)) × (md.metadata ≡ sorted_meta meta)
+      × Perm (views (drop (8 + n) file) md.tensors) (shown xs)
+round-trip xs meta file d plain mt ok =
+    let r = round-trip-moved xs meta file d plain mt ok in (r.0, r.1, r.2, r.3, perm-of r.4)
+
+pub moved-length : {A : Type 0} {a b : List A} → Moved a b → length a ≡ length b
+moved-length nil = refl
+moved-length (cons x m) = ap suc (moved-length m)
+moved-length (swap x y l) = refl
+moved-length (trans m n) = moved-length m ∙ moved-length n
+
+pub views-length : (body : Bytes) (l : List (Bytes × TensorInfo)) → length (views body l) ≡ length l
+views-length body [] = refl
+views-length body (p ∷ ps) = ap suc (views-length body ps)
+
+pub shown-length : (l : List (Bytes × TensorView)) → length (shown l) ≡ length l
+shown-length [] = refl
+shown-length (p ∷ ps) = ap suc (shown-length ps)
+
+-- So the file read back holds as many tensors as were written.
+pub round-trip-count : (xs : List (Bytes × TensorView)) (meta : Option (List (Bytes × Bytes))) (file : Bytes)
+    → Unique xs → Each Plain xs → MetaTexts meta → serialize xs meta ≡ Ok file
+    → (n : ℕ) × (md : Metadata) × (read_metadata file ≡ Ok (n, md)) × (length md.tensors ≡ length xs)
+round-trip-count xs meta file d plain mt ok =
+    let r = round-trip-moved xs meta file d plain mt ok in
+    (r.0, r.1, r.2, sym (views-length (drop (8 + r.0) file) r.1.tensors) ∙ moved-length r.4 ∙ shown-length xs)
+
+-- ---- Names after reading
+
+pub read-parse : (b : Bytes) (n : ℕ) (md : Metadata) → read_metadata b ≡ Ok (n, md) → (h : Bytes) × (parse h ≡ Ok md)
+read-parse b n md e = go (frame b) refl
+  where
+    go : (r : Result ℕ SafeTensorError) → frame b ≡ r → (h : Bytes) × (parse h ≡ Ok md)
+    go (Err x) f = absurd (grind_qf only (e, f))
+    go (Ok k) f = parsed k f (parse (take k (drop 8 b))) refl
+      where
+        parsed : (k : ℕ) → frame b ≡ Ok k → (r : Result Metadata SafeTensorError) → parse (take k (drop 8 b)) ≡ r
+            → (h : Bytes) × (parse h ≡ Ok md)
+        parsed k f (Err x) p = absurd (grind_qf only (e, f, p))
+        parsed k f (Ok got) p = walked (walk 0 got.tensors) refl
+          where
+            walked : (r : Result ℕ SafeTensorError) → walk 0 got.tensors ≡ r → (h : Bytes) × (parse h ≡ Ok md)
+            walked (Err x) wr = absurd (grind_qf only (e, f, p, wr))
+            walked (Ok end) wr = ended (eqb (end + 8 + k) (length b)) refl
+              where
+                ended : (c : Bool) → eqb (end + 8 + k) (length b) ≡ c → (h : Bytes) × (parse h ≡ Ok md)
+                ended false q = absurd (grind_qf only (e, f, p, wr, q))
+                ended true q =
+                  let s : Ok (k, got) ≡ Ok (n, md) = sym (grind_qf only (f, p, wr, q)) ∙ e in
+                  let pair : (k, got) ≡ (n, md) = cc (s) in
+                  (take k (drop 8 b), p ∙ ap Ok (ap (λ (x : ℕ × Metadata). x.1) pair))
+
+pub parse-accepted : (h : Bytes) (md : Metadata) → parse h ≡ Ok md → (m : Machine) × (accepted m ≡ Ok md)
+parse-accepted h md e = go (is_utf8 h) refl
+  where
+    go : (u : Bool) → is_utf8 h ≡ u → (m : Machine) × (accepted m ≡ Ok md)
+    go false u = absurd (grind_qf only (e, u))
+    go true u = toks (tokens_of h) refl
+      where
+        toks : (t : Option (List Token)) → tokens_of h ≡ t → (m : Machine) × (accepted m ≡ Ok md)
+        toks None t = absurd (grind_qf only (e, u, t))
+        toks (Some ts) t = (run start ts, sym (grind_qf only (u, t)) ∙ e)
+
+pub accepted-tensors : (m : Machine) (md : Metadata) → accepted m ≡ Ok md
+    → by_place (table list_cmp_bytes [] m.members) ≡ Some md.tensors
+accepted-tensors m md e = go (eqb m.mode 10) refl
+  where
+    go : (c : Bool) → eqb m.mode 10 ≡ c → by_place (table list_cmp_bytes [] m.members) ≡ Some md.tensors
+    go false c = absurd (grind_qf only (e, c))
+    go true c = meta (meta_of m) refl
+      where
+        meta : (o : Option (Option (List (Bytes × Bytes)))) → meta_of m ≡ o
+            → by_place (table list_cmp_bytes [] m.members) ≡ Some md.tensors
+        meta None o = absurd (grind_qf only (e, c, o))
+        meta (Some got) o = placed-out (by_place (table list_cmp_bytes [] m.members)) refl
+          where
+            placed-out : (r : Option (List (Bytes × TensorInfo))) → by_place (table list_cmp_bytes [] m.members) ≡ r
+                → by_place (table list_cmp_bytes [] m.members) ≡ Some md.tensors
+            placed-out None r = absurd (grind_qf only (e, c, o, r))
+            placed-out (Some ts) r =
+              let s : Ok (record { metadata = got; tensors = ts }) ≡ Ok md = sym (grind_qf only (c, o, r)) ∙ e in
+              let rec : record { metadata = got; tensors = ts } ≡ md = cc (s) in
+              let same : ts ≡ md.tensors = ap (λ (x : Metadata). x.tensors) rec in
+              r ∙ ap Some same
+
+-- Whatever `read_metadata` accepts has no two tensors of one name.
+pub names-apart : (b : Bytes) (n : ℕ) (md : Metadata) → read_metadata b ≡ Ok (n, md) → Unique md.tensors
+names-apart b n md e =
+    let ph = read-parse b n md e in
+    let am = parse-accepted ph.0 md ph.1 in
+    let members = am.0.members in
+    let T1 = table list_cmp_bytes [] members in
+    let D1 : Distinct text_total T1 =
+      ascends-distinct text_total T1 (table-ascends text_total exact [] members tt) in
+    let out = table-moved text_total [] (keyed T1) tt (clear-nil (keyed T1)) (distinct-keyed T1 D1) in
+    let mv : Moved (values (table list_cmp_bytes [] (keyed T1))) T1 =
+      subst (λ l. Moved (values (table list_cmp_bytes [] (keyed T1))) l) (values-keyed T1) (moved-values out.moved) in
+    let is : md.tensors ≡ values (table list_cmp_bytes [] (keyed T1)) =
+      texts-of-values (table list_cmp_bytes [] (keyed T1)) md.tensors (accepted-tensors am.0 md am.1) in
+    subst Unique (sym is) (distinct-moved text_total (moved-symm mv) D1)

@@ -42,6 +42,13 @@ the end of its data.
 the start and the end of the data, and is as long as its type and shape need; `walk-apart` says that every tensor ends
 before any later one starts. Other crates may use both, as the [example](example/src/main.rt) does.
 
+**Reading a written file gives back its tensors.** In
+[`safetensors/lemmas/RoundTrip.antt`](safetensors/lemmas/RoundTrip.antt), `round-trip` says: if the tensors' names are
+distinct, UTF-8 and none is `__metadata__`, their dimensions fit in a `usize`, the metadata's strings are UTF-8, and
+`serialize` gives `Ok file`, then `read_metadata file` gives `Ok`, its metadata is the metadata sorted by key, and the
+views of its tensors over the data after the header are those written, names, types, shapes and bytes, in another
+order (`Perm`). `names-apart` says that every header that `read_metadata` accepts has distinct names.
+
 **`TensorView::new` gives a view exactly when the bytes are as many as the type and shape need**, and otherwise the
 error that says why. `dtype`, `shape` and `data` give back what it was made of.
 
@@ -67,9 +74,7 @@ A program of yours that uses the library needs its own build, and gets its own p
 
 | Question | What there is instead |
 |:--|:--|
-| Does reading a written file give back its tensors? | Tested on every file that the tests write, about 2,800. Not proved |
 | Does it behave as the Rust crate does? | The results are the same in more than 35,000 cases. The contracts say nothing of the crate |
-| Are a header's names distinct? | Yes, the reader keeps the last of each name, but no lemma states it |
 | How long does a read take? | Not proved. Each call ends, and the [benchmarks](README.md#benchmarks) measure some |
 | How much memory does a read use? | Not proved. It keeps the header's tokens, a copy of the names and the metadata, and borrows the data |
 | Is the definition what the format's documentation says? | That is for a reader to judge. It is short, and the tests compare the results |

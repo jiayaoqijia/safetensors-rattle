@@ -1,12 +1,44 @@
 // Copyright 2026 The safetensors-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Writes two tensors as a safetensors file, reads it back, and refuses the file cut short. `end_of` is proved never
-//! to point past the file's data, by a lemma of the library.
+//! Writes two tensors as a safetensors file, reads it back, and refuses the file cut short. `write_checked` is proved
+//! to read back every file that it writes, with as many tensors, and `end_of` never to point past the file's data,
+//! both by lemmas of the library.
 
 #![targets("x86_64-linux")]
 
 use safetensors::{serialize, Dtype, SafeTensorError, SafeTensors, TensorView};
+
+ghost { from Rattle.safetensors.specs.Lemmas.RoundTrip use Plain, Unique };
+ghost { from Rattle.safetensors.specs.Lemmas.Json use MetaTexts };
+ghost { from Rattle.std.specs.Collections.BTree use Each };
+ghost { from Rattle.safetensors.specs.Format use serialize as serialized };
+
+/// Writes the tensors and reads the file back. For tensors with distinct names, none `__metadata__`, every file that
+/// `serialize` writes is accepted, and holds as many tensors as were written: the lemma `round-trip-count` gives it.
+#[total]
+pub fn write_checked<'a>(
+    tensors: Vec<(String, TensorView<'a>)>,
+    metadata: Option<Vec<(String, String)>>,
+) -> Option<(Vec<u8>, usize)>
+    ensures {
+        Unique tensors → Each Plain tensors → MetaTexts metadata →
+        elim (serialized tensors metadata) [
+          | Ok file ↦ result ≡ Some (file, length tensors)
+          | Err _ ↦ result ≡ None
+        ]
+    }
+{
+    let file = match serialize(tensors, metadata) {
+        Ok(file) => file,
+        Err(_) => return None,
+    };
+    let read = match SafeTensors::deserialize(&file) {
+        Ok(st) => st.len(),
+        Err(_) => 0,
+    };
+    Some((file, read))
+}
 
 /// Where the named tensor's bytes end in the file's data. The contract says that this is never past the data: the
 /// lemma `walk-inside` gives it for every file that `deserialize` accepts.
@@ -47,14 +79,16 @@ fn main() {
         Err(_) => println!("bias refused"),
     }
     let metadata = vec![(String::from("format"), String::from("pt"))];
-    let file = match serialize(tensors, Some(metadata)) {
-        Ok(file) => file,
-        Err(_) => {
+    let file = match write_checked(tensors, Some(metadata)) {
+        Some((file, read)) => {
+            println!("file of {} bytes, {} tensors read back", file.len(), read);
+            file
+        }
+        None => {
             println!("not written");
             return;
         }
     };
-    println!("file of {} bytes", file.len());
     match SafeTensors::deserialize(&file) {
         Ok(st) => {
             for name in st.names() {

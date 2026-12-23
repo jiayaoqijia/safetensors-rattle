@@ -1,0 +1,423 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Ordered maps as lists: what `table` does with entries whose keys are distinct.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌, inl, inr, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering, is_eq, reversed
+from Rattle.std.specs.Collections.BTree use Ascends, Each, altered, keyed as keyed_bt, lookup, pick, put
+from std.Option use none, some
+from Rattle.safetensors.specs.Format use table, values
+from std.List use Perm, append-nil, append_assoc
+use std.List.Perm
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use equals_itself
+
+mod _ {A : Type 0} where
+  -- An item of a list.
+  abbrev pub In : A → List A → Type 0
+  In _ [] = ⊥
+  In x (y ∷ ys) = (x ≡ y) ⊎ In x ys
+
+  pub each-in : (P : A → Type 0) (l : List A) → Each P l → (x : A) → In x l → P x
+  each-in P [] _ x bad = absurd bad
+  each-in P (y ∷ ys) all x (inl e) = subst P (sym e) all.0
+  each-in P (y ∷ ys) all x (inr later) = each-in P ys all.1 x later
+
+  pub in-append-left : (a b : List A) (x : A) → In x a → In x (a ++ b)
+  in-append-left [] b x bad = absurd bad
+  in-append-left (y ∷ ys) b x (inl e) = inl e
+  in-append-left (y ∷ ys) b x (inr later) = inr (in-append-left ys b x later)
+
+  pub in-append-right : (a b : List A) (x : A) → In x b → In x (a ++ b)
+  in-append-right [] b x is = is
+  in-append-right (y ∷ ys) b x is = inr (in-append-right ys b x is)
+
+  pub in-append : (a b : List A) (x : A) → In x (a ++ b) → In x a ⊎ In x b
+  in-append [] b x is = inr is
+  in-append (y ∷ ys) b x (inl e) = inl (inl e)
+  in-append (y ∷ ys) b x (inr later) = go (in-append ys b x later)
+    where
+      go : In x ys ⊎ In x b → In x (y ∷ ys) ⊎ In x b
+      go (inl i) = inl (inr i)
+      go (inr i) = inr i
+
+  -- One list is the other in another order.
+  pub data Moved : List A → List A → Type 0 where
+    nil : Moved [] []
+    cons : (x : A) {a b : List A} → Moved a b → Moved (x ∷ a) (x ∷ b)
+    swap : (x y : A) (l : List A) → Moved (x ∷ y ∷ l) (y ∷ x ∷ l)
+    trans : {a b c : List A} → Moved a b → Moved b c → Moved a c
+
+  pub moved-refl : (l : List A) → Moved l l
+  moved-refl [] = nil
+  moved-refl (x ∷ xs) = cons x (moved-refl xs)
+
+  pub moved-symm : {a b : List A} → Moved a b → Moved b a
+  moved-symm nil = nil
+  moved-symm (cons x m) = cons x (moved-symm m)
+  moved-symm (swap x y l) = swap y x l
+  moved-symm (trans m n) = trans (moved-symm n) (moved-symm m)
+
+  pub moved-in : {a b : List A} → Moved a b → (x : A) → In x a → In x b
+  moved-in nil x bad = absurd bad
+  moved-in (cons y m) x (inl e) = inl e
+  moved-in (cons y m) x (inr later) = inr (moved-in m x later)
+  moved-in (swap y z l) x (inl e) = inr (inl e)
+  moved-in (swap y z l) x (inr (inl e)) = inl e
+  moved-in (swap y z l) x (inr (inr later)) = inr (inr later)
+  moved-in (trans m n) x is = moved-in n x (moved-in m x is)
+
+  pub moved-append-left : (l : List A) {a b : List A} → Moved a b → Moved (l ++ a) (l ++ b)
+  moved-append-left [] m = m
+  moved-append-left (x ∷ xs) m = cons x (moved-append-left xs m)
+
+  pub moved-middle : (front back : List A) (x : A) → Moved (front ++ (x ∷ back)) (x ∷ (front ++ back))
+  moved-middle [] back x = moved-refl (x ∷ back)
+  moved-middle (y ∷ ys) back x = trans (cons y (moved-middle ys back x)) (swap y x (ys ++ back))
+
+  pub ap2 : {x y : A} {xs ys : List A} → x ≡ y → xs ≡ ys → (x ∷ xs) ≡ (y ∷ ys)
+  ap2 e f = λ i. e i ∷ f i
+
+  pub moved-path : {a b : List A} → a ≡ b → Moved a b
+  moved-path {a} e = subst (λ l. Moved a l) e (moved-refl a)
+
+  pub each-map : (P Q : A → Type 0) (l : List A) → ((x : A) → P x → Q x) → Each P l → Each Q l
+  each-map P Q [] f _ = tt
+  each-map P Q (x ∷ xs) f all = (f x all.0, each-map P Q xs f all.1)
+
+  pub each-left : (P : A → Type 0) (a b : List A) → Each P (a ++ b) → Each P a
+  each-left P [] b _ = tt
+  each-left P (x ∷ xs) b all = (all.0, each-left P xs b all.1)
+
+  pub each-right : (P : A → Type 0) (a b : List A) → Each P (a ++ b) → Each P b
+  each-right P [] b all = all
+  each-right P (x ∷ xs) b all = each-right P xs b all.1
+
+  pub each-zip : (P Q : A → Type 0) (l : List A) → Each P l → Each Q l → Each (λ x. P x × Q x) l
+  each-zip P Q [] _ _ = tt
+  each-zip P Q (x ∷ xs) p q = ((p.0, q.0), each-zip P Q xs p.1 q.1)
+
+  pub each-join : (P : A → Type 0) (a b : List A) → Each P a → Each P b → Each P (a ++ b)
+  each-join P [] b _ all = all
+  each-join P (x ∷ xs) b one two = (one.0, each-join P xs b one.1 two)
+
+mod _ {K V : Type 0} {cmp : K → K → Ordering} (order : IsTotalOrder cmp) where
+  -- Where a new key goes: after the smaller keys and before the larger.
+  pub record Split (k : K) (v : V) (acc : List (K × V)) : Type 0 where
+    pub front : List (K × V)
+    pub back : List (K × V)
+    pub whole : acc ≡ front ++ back
+    pub alt : altered (cmp k) (some (k, v)) (some v) acc ≡ front ++ ((k, v) ∷ back)
+    pub above : Each (λ (e : K × V). cmp k e.0 ≡ Greater) front
+    pub below : Each (λ (e : K × V). cmp k e.0 ≡ Less) back
+    pub ascends : Ascends cmp (front ++ ((k, v) ∷ back))
+
+  pub less-flip : (x y : K) → cmp x y ≡ Greater → cmp y x ≡ Less
+  less-flip x y g = order.antisymm y x ∙ ap reversed g
+
+  pub split : (k : K) (v : V) (acc : List (K × V)) → Ascends cmp acc → lookup (cmp k) acc ≡ none → Split k v acc
+  split k v [] _ _ = record { front = []; back = []; whole = refl; alt = refl; above = tt; below = tt;
+    ascends = (tt, tt) }
+  split k v (first ∷ rest) asc absent = go (cmp k first.0) refl (split k v rest asc.1)
+    where
+      go : (r : Ordering) → cmp k first.0 ≡ r → (lookup (cmp k) rest ≡ none → Split k v rest)
+          → Split k v (first ∷ rest)
+      go Less e _ =
+        let later : Each (λ (it : K × V). cmp k it.0 ≡ Less) rest =
+          each-map (λ (it : K × V). cmp first.0 it.0 ≡ Less) (λ (it : K × V). cmp k it.0 ≡ Less) rest
+            (λ it l. order.trans k first.0 it.0 e l) asc.0 in
+        record { front = []; back = first ∷ rest; whole = refl;
+          alt = ap (λ o. pick o (put (some (k, v)) (first ∷ rest)) (put (keyed_bt first.0 (some v)) rest)
+            (first ∷ altered (cmp k) (some (k, v)) (some v) rest)) e;
+          above = tt; below = (e, later); ascends = ((e, later), asc) }
+      go Equal e _ =
+        let found : lookup (cmp k) (first ∷ rest) ≡ some first.1 =
+          ap (λ o. pick o none (some first.1) (lookup (cmp k) rest)) e in
+        absurd (grind_qf only (found, absent))
+      go Greater e rec =
+        let rest-absent : lookup (cmp k) rest ≡ none =
+          sym (ap (λ o. pick o none (some first.1) (lookup (cmp k) rest)) e) ∙ absent in
+        let s = rec rest-absent in
+        let first-less : cmp first.0 k ≡ Less = less-flip k first.0 e in
+        let later : Each (λ (it : K × V). cmp first.0 it.0 ≡ Less) (s.front ++ s.back) =
+          subst (λ l. Each (λ (it : K × V). cmp first.0 it.0 ≡ Less) l) s.whole asc.0 in
+        let P = λ (it : K × V). cmp first.0 it.0 ≡ Less in
+        let each-new : Each P (s.front ++ ((k, v) ∷ s.back)) =
+          each-join P s.front ((k, v) ∷ s.back) (each-left P s.front s.back later)
+            (first-less, each-right P s.front s.back later) in
+        record { front = first ∷ s.front; back = s.back; whole = ap (λ l. first ∷ l) s.whole;
+          alt = ap (λ o. pick o (put (some (k, v)) (first ∷ rest)) (put (keyed_bt first.0 (some v)) rest)
+            (first ∷ altered (cmp k) (some (k, v)) (some v) rest)) e ∙ ap (λ l. first ∷ l) s.alt;
+          above = (e, s.above); below = s.below; ascends = (each-new, s.ascends) }
+
+  -- No entry of the list has this key.
+  abbrev pub absent : K → List (K × V) → Bool
+  absent _ [] = true
+  absent k (e ∷ es) = not (is_eq (cmp k e.0)) && absent k es
+
+  abbrev pub Distinct : List (K × V) → Type 0
+  Distinct [] = ⊤
+  Distinct (x ∷ xs) = (absent x.0 xs ≡ true) × Distinct xs
+
+  pub lookup-absent : (k : K) (l : List (K × V)) → absent k l ≡ true → lookup (cmp k) l ≡ none
+  lookup-absent k [] _ = refl
+  lookup-absent k (e ∷ es) ok = go (cmp k e.0) refl (lookup-absent k es)
+    where
+      go : (r : Ordering) → cmp k e.0 ≡ r → (absent k es ≡ true → lookup (cmp k) es ≡ none)
+          → lookup (cmp k) (e ∷ es) ≡ none
+      go Less r _ = ap (λ o. pick o none (some e.1) (lookup (cmp k) es)) r
+      go Equal r _ = absurd (grind_qf only (ok, r))
+      go Greater r rec = ap (λ o. pick o none (some e.1) (lookup (cmp k) es)) r ∙ rec (grind_qf only (ok, r))
+
+  pub absent-append : (k : K) (a b : List (K × V)) → absent k (a ++ b) ≡ (absent k a && absent k b)
+  absent-append k [] b = refl
+  absent-append k (e ∷ es) b = grind_qf only (absent-append k es b)
+
+  pub eq-flip : (x y : K) → is_eq (cmp y x) ≡ is_eq (cmp x y)
+  eq-flip x y = go (cmp x y) refl
+    where
+      go : (r : Ordering) → cmp x y ≡ r → is_eq (cmp y x) ≡ is_eq (cmp x y)
+      go Less r = grind_qf only (r, order.antisymm y x)
+      go Equal r = grind_qf only (r, order.antisymm y x)
+      go Greater r = grind_qf only (r, order.antisymm y x)
+
+  -- What is absent from a list, its first item's key is apart from.
+  pub absent-each : (k : K) (l : List (K × V)) → absent k l ≡ true
+      → Each (λ (e : K × V). absent e.0 ((k, e.1) ∷ []) ≡ true) l
+  absent-each k [] _ = tt
+  absent-each k (e ∷ es) ok = (grind_qf only (ok, eq-flip k e.0), absent-each k es (grind_qf only (ok)))
+
+  pub record TableOut (acc xs : List (K × V)) : Type 0 where
+    pub moved : Moved (table cmp acc xs) (acc ++ xs)
+    pub ascends : Ascends cmp (table cmp acc xs)
+
+  pub table-moved : (acc xs : List (K × V)) → Ascends cmp acc
+      → Each (λ (x : K × V). absent x.0 acc ≡ true) xs → Distinct xs → TableOut acc xs
+  table-moved acc [] asc _ _ = record { moved = moved-path (sym (append-nil acc)); ascends = asc }
+  table-moved acc (x ∷ xs) asc clear distinct =
+    let s = split x.0 x.1 acc asc (lookup-absent x.0 acc clear.0) in
+    let acc' = s.front ++ (x ∷ s.back) in
+    let apart = absent-each x.0 xs distinct.0 in
+    let P = λ (y : K × V). absent y.0 acc ≡ true in
+    let Q = λ (y : K × V). absent y.0 ((x.0, y.1) ∷ []) ≡ true in
+    let clear' : Each (λ (y : K × V). absent y.0 acc' ≡ true) xs =
+      each-map (λ (y : K × V). P y × Q y) (λ (y : K × V). absent y.0 acc' ≡ true) xs
+        (λ y both. absent-append y.0 s.front (x ∷ s.back)
+          ∙ grind_qf only (subst (λ l. absent y.0 l ≡ true) s.whole both.0, absent-append y.0 s.front s.back, both.1))
+        (each-zip P Q xs clear.1 apart) in
+    let out = table-moved acc' xs s.ascends clear' distinct.1 in
+    let to-acc : Moved (acc' ++ xs) (acc ++ (x ∷ xs)) =
+      trans (moved-path (append_assoc s.front (x ∷ s.back) xs))
+        (trans (moved-middle s.front (s.back ++ xs) x)
+          (trans (cons x (moved-path (sym (append_assoc s.front s.back xs) ∙ ap (λ l. l ++ xs) (sym s.whole))))
+            (moved-symm (moved-middle acc xs x)))) in
+    let start : table cmp acc (x ∷ xs) ≡ table cmp acc' xs = ap (λ l. table cmp l xs) s.alt in
+    record { moved = subst (λ l. Moved l (acc ++ (x ∷ xs))) (sym start) (trans out.moved to-acc);
+      ascends = subst (Ascends cmp) (sym start) out.ascends }
+
+  -- Two ascending lists with the same items are the same list.
+  pub ascends-same : (a b : List (K × V)) → Ascends cmp a → Ascends cmp b
+      → ((z : K × V) → In z a → In z b) → ((z : K × V) → In z b → In z a) → a ≡ b
+  ascends-same [] [] _ _ _ _ = refl
+  ascends-same [] (y ∷ ys) _ _ _ back = absurd (back y (inl refl))
+  ascends-same (x ∷ xs) [] _ _ there _ = absurd (there x (inl refl))
+  ascends-same (x ∷ xs) (y ∷ ys) asc-a asc-b there back =
+    let same : x ≡ y = heads (there x (inl refl)) (back y (inl refl)) in
+    let fwd : (z : K × V) → In z xs → In z ys = λ z is. tails-fwd z is (there z (inr is)) in
+    let bwd : (z : K × V) → In z ys → In z xs = λ z is. tails-bwd z is (back z (inr is)) in
+    ap2 same (ascends-same xs ys asc-a.1 asc-b.1 fwd bwd)
+    where
+      never : (u : K) → cmp u u ≡ Less → ⊥
+      never u l = grind_qf only (l, equals_itself order u)
+      heads : In x (y ∷ ys) → In y (x ∷ xs) → x ≡ y
+      heads (inl e) _ = e
+      heads (inr _) (inl e) = sym e
+      heads (inr later) (inr earlier) =
+        let yx : cmp y.0 x.0 ≡ Less = each-in (λ (it : K × V). cmp y.0 it.0 ≡ Less) ys asc-b.0 x later in
+        let xy : cmp x.0 y.0 ≡ Less = each-in (λ (it : K × V). cmp x.0 it.0 ≡ Less) xs asc-a.0 y earlier in
+        absurd (grind_qf only (yx, xy, order.antisymm x.0 y.0))
+      tails-fwd : (z : K × V) → In z xs → In z (y ∷ ys) → In z ys
+      tails-fwd z is (inr later) = later
+      tails-fwd z is (inl e) =
+        let xz : cmp x.0 z.0 ≡ Less = each-in (λ (it : K × V). cmp x.0 it.0 ≡ Less) xs asc-a.0 z is in
+        let zx : z ≡ x = e ∙ sym (heads (there x (inl refl)) (back y (inl refl))) in
+        absurd (never x.0 (subst (λ (w : K × V). cmp x.0 w.0 ≡ Less) zx xz))
+      tails-bwd : (z : K × V) → In z ys → In z (x ∷ xs) → In z xs
+      tails-bwd z is (inr later) = later
+      tails-bwd z is (inl e) =
+        let yz : cmp y.0 z.0 ≡ Less = each-in (λ (it : K × V). cmp y.0 it.0 ≡ Less) ys asc-b.0 z is in
+        let zy : z ≡ y = e ∙ heads (there x (inl refl)) (back y (inl refl)) in
+        absurd (never y.0 (subst (λ (w : K × V). cmp y.0 w.0 ≡ Less) zy yz))
+
+  -- After an insert, the keys still to come are still absent.
+  pub clear-step : (acc : List (K × V)) (x : K × V) (xs : List (K × V)) (s : Split x.0 x.1 acc)
+      → Each (λ (y : K × V). absent y.0 acc ≡ true) xs → absent x.0 xs ≡ true
+      → Each (λ (y : K × V). absent y.0 (s.front ++ (x ∷ s.back)) ≡ true) xs
+  clear-step acc x xs s clear apart-x =
+    let P = λ (y : K × V). absent y.0 acc ≡ true in
+    let Q = λ (y : K × V). absent y.0 ((x.0, y.1) ∷ []) ≡ true in
+    each-map (λ (y : K × V). P y × Q y) (λ (y : K × V). absent y.0 (s.front ++ (x ∷ s.back)) ≡ true) xs
+      (λ y both. absent-append y.0 s.front (x ∷ s.back)
+        ∙ grind_qf only (subst (λ l. absent y.0 l ≡ true) s.whole both.0, absent-append y.0 s.front s.back, both.1))
+      (each-zip P Q xs clear (absent-each x.0 xs apart-x))
+
+  -- An invariant that each insert keeps holds of the whole table.
+  pub table-ind : (I : List (K × V) → List (K × V) → Type 0)
+      → ((acc : List (K × V)) (x : K × V) (xs : List (K × V)) → Ascends cmp acc → (s : Split x.0 x.1 acc)
+          → I acc (x ∷ xs) → I (s.front ++ (x ∷ s.back)) xs)
+      → (acc xs : List (K × V)) → Ascends cmp acc → Each (λ (x : K × V). absent x.0 acc ≡ true) xs → Distinct xs
+      → I acc xs → I (table cmp acc xs) []
+  table-ind I step acc [] _ _ _ inv = inv
+  table-ind I step acc (x ∷ xs) asc clear distinct inv =
+    let s = split x.0 x.1 acc asc (lookup-absent x.0 acc clear.0) in
+    let next = table-ind I step (s.front ++ (x ∷ s.back)) xs s.ascends (clear-step acc x xs s clear.1 distinct.0)
+      distinct.1 (step acc x xs asc s inv) in
+    subst (λ l. I l []) (sym (ap (λ l. table cmp l xs) s.alt)) next
+
+  -- What is in a table was in the map or among the entries, when equal keys are the same key.
+  pub in-altered : ((x y : K) → cmp x y ≡ Equal → x ≡ y) → (kv : K × V) (acc : List (K × V)) (z : K × V)
+      → In z (altered (cmp kv.0) (some kv) (some kv.1) acc) → (z ≡ kv) ⊎ In z acc
+  in-altered exact kv [] z is = go is
+    where
+      go : In z (kv ∷ []) → (z ≡ kv) ⊎ In z []
+      go (inl e) = inl e
+      go (inr bad) = absurd bad
+  in-altered exact kv (first ∷ rest) z is =
+      go (cmp kv.0 first.0) refl (in-altered exact kv rest z) is
+    where
+      go : (r : Ordering) → cmp kv.0 first.0 ≡ r
+          → (In z (altered (cmp kv.0) (some kv) (some kv.1) rest) → (z ≡ kv) ⊎ In z rest)
+          → In z (pick r (kv ∷ first ∷ rest) ((first.0, kv.1) ∷ rest)
+              (first ∷ altered (cmp kv.0) (some kv) (some kv.1) rest))
+          → (z ≡ kv) ⊎ In z (first ∷ rest)
+      go Less _ _ (inl e) = inl e
+      go Less _ _ (inr later) = inr later
+      go Equal r _ (inl e) =
+        let same : kv.0 ≡ first.0 = exact kv.0 first.0 r in
+        inl (e ∙ ap (λ (k : K). (k, kv.1)) (sym same))
+      go Equal r _ (inr later) = inr (inr later)
+      go Greater _ _ (inl e) = inr (inl e)
+      go Greater _ rec (inr later) = elim (rec later) [ | inl e ↦ inl e | inr there ↦ inr (inr there) ]
+
+  pub in-table : ((x y : K) → cmp x y ≡ Equal → x ≡ y) → (acc xs : List (K × V)) (z : K × V)
+      → In z (table cmp acc xs) → In z acc ⊎ In z xs
+  in-table exact acc [] z is = inl is
+  in-table exact acc (x ∷ xs) z is =
+    elim (in-table exact (altered (cmp x.0) (some x) (some x.1) acc) xs z is) [
+      | inl old ↦ elim (in-altered exact x acc z old) [ | inl e ↦ inr (inl e) | inr there ↦ inl there ]
+      | inr later ↦ inr (inr later)
+    ]
+
+  -- A property of each entry holds of each entry of the table.
+  pub each-table : ((x y : K) → cmp x y ≡ Equal → x ≡ y) → (P : K × V → Type 0) (xs : List (K × V))
+      → Each P xs → (z : K × V) → In z (table cmp [] xs) → P z
+  each-table exact P xs all z is =
+    elim (in-table exact [] xs z is) [ | inl bad ↦ absurd bad | inr there ↦ each-in P xs all z there ]
+
+  pub each-of : (P : K × V → Type 0) (l : List (K × V)) → ((z : K × V) → In z l → P z) → Each P l
+  each-of P [] _ = tt
+  each-of P (x ∷ xs) f = (f x (inl refl), each-of P xs (λ z is. f z (inr is)))
+
+  pub absent-swap : (k : K) (x y : K × V) (l : List (K × V)) → absent k (x ∷ y ∷ l) ≡ absent k (y ∷ x ∷ l)
+  absent-swap k x y l = grind_qf only
+
+  pub absent-moved : (k : K) {a b : List (K × V)} → Moved a b → absent k a ≡ absent k b
+  absent-moved k nil = refl
+  absent-moved k (cons x m) = ap (λ r. not (is_eq (cmp k x.0)) && r) (absent-moved k m)
+  absent-moved k (swap x y l) = absent-swap k x y l
+  absent-moved k (trans m n) = absent-moved k m ∙ absent-moved k n
+
+  pub distinct-moved : {a b : List (K × V)} → Moved a b → Distinct a → Distinct b
+  distinct-moved nil d = d
+  distinct-moved (cons x m) d = (sym (absent-moved x.0 m) ∙ d.0, distinct-moved m d.1)
+  distinct-moved (swap x y l) d =
+    let xy : not (is_eq (cmp x.0 y.0)) ≡ true = grind_qf only (d.0) in
+    let yx : not (is_eq (cmp y.0 x.0)) ≡ true = ap not (eq-flip x.0 y.0) ∙ xy in
+    let xl : absent x.0 l ≡ true = grind_qf only (d.0) in
+    ((grind_qf only (yx, d.1.0)), ((grind_qf only (xy, xl)), d.1.1))
+  distinct-moved (trans m n) d = distinct-moved n (distinct-moved m d)
+
+  pub ascends-distinct : (l : List (K × V)) → Ascends cmp l → Distinct l
+  ascends-distinct [] _ = tt
+  ascends-distinct (x ∷ xs) asc = (go xs asc.0, ascends-distinct xs asc.1)
+    where
+      go : (l : List (K × V)) → Each (λ (it : K × V). cmp x.0 it.0 ≡ Less) l → absent x.0 l ≡ true
+      go [] _ = refl
+      go (y ∷ ys) all = grind_qf only (all.0, go ys all.1)
+
+  pub moved-perm : {a b : List (K × V)} → Moved a b → Perm a b
+  moved-perm nil = Perm.nil
+  moved-perm (cons x m) = Perm.cons x (moved-perm m)
+  moved-perm (swap x y l) = Perm.swap y x l
+  moved-perm (trans m n) = Perm.trans (moved-perm m) (moved-perm n)
+
+  -- An insert keeps a map in order, whether its key is new or not.
+  pub altered-ascends : ((x y : K) → cmp x y ≡ Equal → x ≡ y) → (kv : K × V) (acc : List (K × V)) → Ascends cmp acc
+      → Ascends cmp (altered (cmp kv.0) (some kv) (some kv.1) acc)
+  altered-ascends exact kv [] _ = (tt, tt)
+  altered-ascends exact kv (first ∷ rest) asc =
+      go (cmp kv.0 first.0) refl (altered-ascends exact kv rest asc.1)
+    where
+      go : (r : Ordering) → cmp kv.0 first.0 ≡ r
+          → Ascends cmp (altered (cmp kv.0) (some kv) (some kv.1) rest)
+          → Ascends cmp (pick r (kv ∷ first ∷ rest) ((first.0, kv.1) ∷ rest)
+              (first ∷ altered (cmp kv.0) (some kv) (some kv.1) rest))
+      go Less e _ =
+        let later : Each (λ (it : K × V). cmp kv.0 it.0 ≡ Less) rest =
+          each-map (λ (it : K × V). cmp first.0 it.0 ≡ Less) (λ (it : K × V). cmp kv.0 it.0 ≡ Less) rest
+            (λ it l. order.trans kv.0 first.0 it.0 e l) asc.0 in
+        ((e, later), asc)
+      go Equal e _ = (asc.0, asc.1)
+      go Greater e rec =
+        let P = λ (it : K × V). cmp first.0 it.0 ≡ Less in
+        let all : Each P (altered (cmp kv.0) (some kv) (some kv.1) rest) =
+          each-of P (altered (cmp kv.0) (some kv) (some kv.1) rest) (λ z is.
+            elim (in-altered exact kv rest z is) [
+              | inl same ↦ subst P (sym same) (less-flip kv.0 first.0 e)
+              | inr there ↦ each-in P rest asc.0 z there
+            ]) in
+        (all, rec)
+
+  pub table-ascends : ((x y : K) → cmp x y ≡ Equal → x ≡ y) → (acc xs : List (K × V)) → Ascends cmp acc
+      → Ascends cmp (table cmp acc xs)
+  table-ascends exact acc [] asc = asc
+  table-ascends exact acc (x ∷ xs) asc =
+    table-ascends exact (altered (cmp x.0) (some x) (some x.1) acc) xs (altered-ascends exact x acc asc)
+
+  pub in-moved-both : {a b : List (K × V)} → Moved a b
+      → ((z : K × V) → In z a → In z b) × ((z : K × V) → In z b → In z a)
+  in-moved-both m = (moved-in m, moved-in (moved-symm m))
+
+mod _ {K W : Type 0} {cmp : K → K → Ordering} where
+  -- A map from each key to an entry that holds that key, read as its entries.
+  pub ascends-values : (T : List (K × (K × W))) → Ascends cmp T → Each (λ (en : K × (K × W)). en.1.0 ≡ en.0) T
+      → Ascends cmp (values T)
+  ascends-values [] _ _ = tt
+  ascends-values (first ∷ rest) asc keys = (go rest asc.0 keys.1, ascends-values rest asc.1 keys.1)
+    where
+      go : (l : List (K × (K × W))) → Each (λ (it : K × (K × W)). cmp first.0 it.0 ≡ Less) l
+          → Each (λ (en : K × (K × W)). en.1.0 ≡ en.0) l
+          → Each (λ (it : K × W). cmp first.1.0 it.0 ≡ Less) (values l)
+      go [] _ _ = tt
+      go (y ∷ ys) less same =
+        (ap (λ k. cmp k y.1.0) keys.0 ∙ ap (cmp first.0) same.0 ∙ less.0, go ys less.1 same.1)
+
+mod _ {K W : Type 0} where
+  pub in-values : (T : List (K × (K × W))) (z : K × W) → In z (values T) → (en : K × (K × W)) × In en T × (en.1 ≡ z)
+  in-values [] z bad = absurd bad
+  in-values (first ∷ rest) z (inl e) = (first, inl refl, sym e)
+  in-values (first ∷ rest) z (inr later) = let r = in-values rest z later in (r.0, inr r.1, r.2)
+
+  pub in-values-of : (T : List (K × (K × W))) (en : K × (K × W)) → In en T → In en.1 (values T)
+  in-values-of [] en bad = absurd bad
+  in-values-of (first ∷ rest) en (inl e) = inl (ap (λ (p : K × (K × W)). p.1) e)
+  in-values-of (first ∷ rest) en (inr later) = inr (in-values-of rest en later)
+
+  pub moved-values : {a b : List (K × (K × W))} → Moved a b → Moved (values a) (values b)
+  moved-values nil = nil
+  moved-values (cons x m) = cons x.1 (moved-values m)
+  moved-values (swap x y l) = swap x.1 y.1 (values l)
+  moved-values (trans m n) = trans (moved-values m) (moved-values n)
