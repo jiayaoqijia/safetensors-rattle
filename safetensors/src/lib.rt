@@ -704,7 +704,25 @@ impl<'data> TensorView<'data> {
 pub struct SafeTensors<'data> {
     metadata: Metadata,
     data: &'data [u8],
+    index: BTreeMap<Vec<u8>, usize>,
     ghost fits: { specs.walk 0 metadata.tensors ≡ Ok (length data.now) },
+    ghost indexed: { (name : List ℕ) → specs.lookup_name name index ≡ specs.position name metadata.tensors },
+}
+
+/// Each name's first place among the tensors.
+fn index_of(tensors: &[(String, TensorInfo)]) -> BTreeMap<Vec<u8>, usize>
+    ensures { (name : List ℕ) → specs.lookup_name name result ≡ specs.position name tensors.now }
+{
+    let mut index: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    let mut i: usize = 0;
+    while i < tensors.len() {
+        let key = copy_of(tensors[i].0.as_bytes());
+        if !index.contains_key(&key) {
+            let _ = index.insert(key, i);
+        }
+        i += 1;
+    }
+    index
 }
 
 /// The view of a tensor that lies inside `data`.
@@ -757,7 +775,8 @@ impl<'data> SafeTensors<'data> {
             None => return Err(SafeTensorError::MetadataIncompleteBuffer),
         }
         let data = &buffer[8 + n..];
-        Ok(SafeTensors { metadata, data })
+        let index = index_of(&metadata.tensors);
+        Ok(SafeTensors { metadata, data, index })
     }
 
     /// Every tensor with its name, in the order of their offsets.
@@ -784,14 +803,11 @@ impl<'data> SafeTensors<'data> {
             ]
         }
     {
-        let mut start: usize = 0;
-        for entry in &self.metadata.tensors {
-            if entry.0.as_bytes() == tensor_name.as_bytes() {
-                return Ok(view(self.data, &entry.1));
-            }
-            start = entry.1.data_offsets.1;
+        let key = copy_of(tensor_name.as_bytes());
+        match self.index.get(&key) {
+            Some(&i) => Ok(view(self.data, &self.metadata.tensors[i].1)),
+            None => Err(SafeTensorError::TensorNotFound(String::from(tensor_name))),
         }
-        Err(SafeTensorError::TensorNotFound(String::from(tensor_name)))
     }
 
     /// The names of the tensors, in the order of their offsets.

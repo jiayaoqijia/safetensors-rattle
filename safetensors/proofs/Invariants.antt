@@ -4,11 +4,11 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.std.contracts use
     collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
 from Rattle.safetensors.crate.given use
-    copy_of-given, spell-given, number_tokens-given, pair_tokens-given, header_tokens-given, in_file_order-given,
+    index_of-given, copy_of-given, spell-given, number_tokens-given, pair_tokens-given, header_tokens-given, in_file_order-given,
     sorted_pairs-given, serialize-given,
-    impl-SafeTensors-data-tensors-given, impl-SafeTensors-data-tensor-given, impl-SafeTensors-data-names-given,
+    impl-SafeTensors-data-tensors-given, impl-SafeTensors-data-names-given,
     by_name-given, by_place-given, elements-given, strings-given, walk-given, run-given, texts-given, usize_of-given
-from Rattle.safetensors.specs use positive, shown, views, spelled, numbers, tensor_tokens, sym, tagged, file_key, values, lay,
+from Rattle.safetensors.specs use lookup_name, position, positive, shown, views, spelled, numbers, tensor_tokens, sym, tagged, file_key, values, lay,
     spell as spell_spec, pair_tokens as pair_tokens_spec, header_tokens as header_tokens_spec, find, firsts, strs, before, both_texts, digits, keyed, list_cmp_bytes, start, step, table, texts_of
 from Rattle.safetensors.specs use elements as elements_spec, walk as walk_spec
 from Rattle.safetensors.specs use texts as texts_spec
@@ -67,13 +67,6 @@ impl-SafeTensors-data-tensors = record {
           ≡ views now.self.now.data.now now.self.now.metadata.tensors);
 }
 
-abbrev pub impl-SafeTensors-data-tensor {𝓁} : impl-SafeTensors-data-tensor-given {𝓁, _}
-impl-SafeTensors-data-tensor = record {
-  loop-entry = λ now.
-      (walk_spec now.start now.entry-iterator ≡ Ok (length now.self.now.data.now))
-      × (find now.tensor_name.now now.entry-iterator ≡ find now.tensor_name.now now.self.now.metadata.tensors);
-}
-
 abbrev pub impl-SafeTensors-data-names {𝓁} : impl-SafeTensors-data-names-given {𝓁, _}
 impl-SafeTensors-data-names = record {
   loop-entry = λ now. strs now.out ++ firsts now.entry-iterator ≡ firsts now.self.now.metadata.tensors;
@@ -122,4 +115,11 @@ serialize = record {
 abbrev pub copy_of {𝓁} : copy_of-given {𝓁, _}
 copy_of = record {
   loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now;
+}
+
+abbrev pub index_of {𝓁} : index_of-given {𝓁, _}
+index_of = record {
+  loop-i = λ now. ((name : List ℕ) → lookup_name name now.index ≡ position name (take now.i now.tensors.now))
+      × (now.i ≤ length now.tensors.now);
+  loop-i-measure = λ now. length now.tensors - now.i;
 }

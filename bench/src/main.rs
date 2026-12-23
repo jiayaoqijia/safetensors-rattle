@@ -49,6 +49,17 @@ fn main() {
     for _ in 0..RUNS {
         let start = Instant::now();
         match SafeTensors::deserialize(black_box(&file)) {
+            Ok(st) => answer = st.len(),
+            Err(_) => return,
+        }
+        best = best.min(start.elapsed().as_nanos() as u64);
+    }
+    report("read only", best, answer);
+    let mut best = u64::MAX;
+    let mut answer = 0;
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        match SafeTensors::deserialize(black_box(&file)) {
             Ok(st) => {
                 let mut sum = 0;
                 for name in st.names() {
@@ -62,5 +73,5 @@ fn main() {
         }
         best = best.min(start.elapsed().as_nanos() as u64);
     }
-    report("deserialize", best, answer);
+    report("read, lookups", best, answer);
 }

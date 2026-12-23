@@ -334,15 +334,17 @@ before it is pushed.
 
 Writing and reading a file of 2,000 `F32` tensors of 16 × 8, about 1.2 MB, as [`bench`](bench/src/main.rs) and
 [`bench/rust`](bench/rust/src/main.rs) do it: the best of 31 runs, then the best of three such runs, on a shared
-x86-64 Linux machine under load. Reading includes looking up every tensor by its name.
+x86-64 Linux machine under load.
 
 | | This library | The Rust crate 0.8.0, LTO |
 |:--|--:|--:|
-| `serialize` | 3.26 ms | 1.04 ms |
-| `deserialize`, then each tensor | 8.58 ms | 2.19 ms |
+| `serialize` | 4.42 ms | 0.90 ms |
+| `deserialize` | 3.28 ms | 1.87 ms |
+| `deserialize`, then each tensor by its name | 3.69 ms | 2.05 ms |
 
-The proved reader is about four times slower. It reads the header into tokens first, copies each name into two maps,
-and looks up a tensor by going through the list.
+The proved reader is about 1.8 times slower. It reads the header into tokens first, and copies each name into the
+maps that find repeated names, put the tensors in order and look them up by name. A `SafeTensors` value keeps the
+map from each name to its tensor's place, with the proof that the map finds the same tensor as a search of the list.
 
 ## FAQ
 
