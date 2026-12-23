@@ -1,0 +1,141 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, ltb, not, take, true, ℕ, ⊤,
+    ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_eq, list_cmp, list_eq, nat_cmp
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from Rattle.std.specs.Collections.BTree use Ascends, altered, is_some, lookup
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from Rattle.safetensors.specs.Format use Bytes, find, later, lookup_name, position, walk
+from Rattle.safetensors.types use TensorInfo
+from native.List use get_elem?
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.safetensors.crate.proofs.Walk use walk-step
+
+-- The order of names ties exactly the equal names.
+pub eq-cmp : (xs ys : Bytes) → is_eq (list_cmp nat_cmp xs ys) ≡ list_eq eqb ys xs
+eq-cmp [] [] = refl
+eq-cmp [] (_ ∷ _) = refl
+eq-cmp (_ ∷ _) [] = refl
+eq-cmp (x ∷ xs) (y ∷ ys) = grind (eq-cmp xs ys)
+
+-- Where a name is first, in a list with one more tensor at the end.
+abbrev pub snoc_pos : Bytes → Bytes → ℕ → Option ℕ → Option ℕ
+snoc_pos name key n None = cond (list_eq eqb key name) (Some n) None
+snoc_pos _ _ _ (Some j) = Some j
+
+pub position-snoc : (name : Bytes) (xs : List (Bytes × TensorInfo)) (p : Bytes × TensorInfo)
+    → position name (xs ++ [ p ]) ≡ snoc_pos name p.0 (length xs) (position name xs)
+position-snoc name [] p = grind
+position-snoc name (q ∷ qs) p = grind (position-snoc name qs p)
+
+-- The tensor at the first place of a name is the one that `find` finds.
+pub position-some : (name : Bytes) (ts : List (Bytes × TensorInfo)) (i : ℕ) → position name ts ≡ Some i
+    → (p : Bytes × TensorInfo) × (get_elem? ts i ≡ Some p) × (find name ts ≡ Some p)
+position-some name [] i is = absurd (cc only is)
+position-some name (q ∷ qs) i is = go (list_eq eqb q.0 name) refl i is (position-some name qs)
+  where
+    go : (c : Bool) → list_eq eqb q.0 name ≡ c → (i : ℕ) → position name (q ∷ qs) ≡ Some i
+        → ((j : ℕ) → position name qs ≡ Some j
+            → (p : Bytes × TensorInfo) × (get_elem? qs j ≡ Some p) × (find name qs ≡ Some p))
+        → (p : Bytes × TensorInfo) × (get_elem? (q ∷ qs) i ≡ Some p) × (find name (q ∷ qs) ≡ Some p)
+    go true e zero is _ = (q, refl, grind_qf only (e))
+    go true e (suc j) is _ = absurd (grind_qf only (e, is))
+    go false e i is rec = later-some i (position name qs) refl (grind_qf only (e, is))
+      where
+        later-some : (i : ℕ) (r : Option ℕ) → position name qs ≡ r → later r ≡ Some i
+            → (p : Bytes × TensorInfo) × (get_elem? (q ∷ qs) i ≡ Some p) × (find name (q ∷ qs) ≡ Some p)
+        later-some i None _ bad = absurd (cc only bad)
+        later-some zero (Some j) _ bad = absurd (cc only bad)
+        later-some (suc k) (Some j) r is =
+          let same : j ≡ k = cc only is in
+          let found = rec k (r ∙ ap Some same) in
+          (found.0, found.1, grind_qf only (e, found.2))
+
+-- A name with no first place is found nowhere.
+pub position-none : (name : Bytes) (ts : List (Bytes × TensorInfo)) → position name ts ≡ None → find name ts ≡ None
+position-none name [] _ = refl
+position-none name (q ∷ qs) is = go (list_eq eqb q.0 name) refl (position name qs) refl (position-none name qs)
+  where
+    go : (c : Bool) → list_eq eqb q.0 name ≡ c → (r : Option ℕ) → position name qs ≡ r
+        → (position name qs ≡ None → find name qs ≡ None) → find name (q ∷ qs) ≡ None
+    go true e _ _ _ = absurd (grind_qf only (e, is))
+    go false e None r rec = grind_qf only (e, rec r)
+    go false e (Some j) r _ = absurd (grind_qf only (e, is, r))
+
+-- Two names that the equality test ties are the same.
+pub same-name : (key name : Bytes) → list_eq eqb key name ≡ true → key ≡ name
+same-name key name e = same_if_list_eq eqb key name e (λ x y t. grind only (t))
+
+-- A step of building the index, when the name is new: it goes in with its place.
+pub index-added : (old new : List (Bytes × ℕ)) (ts : List (Bytes × TensorInfo)) (i : ℕ) (p : Bytes × TensorInfo)
+    (key : Bytes)
+    → Ascends (list_cmp nat_cmp) old
+    → ((name : Bytes) → lookup_name name old ≡ position name (take i ts))
+    → get_elem? ts i ≡ Some p → key ≡ p.0 → length (take i ts) ≡ i
+    → is_some (lookup_name key old) ≡ false
+    → new ≡ altered (list_cmp nat_cmp key) (Some (key, i)) (Some i) old
+    → (name : Bytes) → lookup_name name new ≡ position name (take (i + 1) ts)
+index-added old new ts i p key asc inv found key-is len absent new-is name =
+    let ins = lookup-inserted text_total key i name old asc in
+    let next = take_next ts i found in
+    let snoc = position-snoc name (take i ts) p in
+    go (list_eq eqb key name) refl
+  where
+    go : (c : Bool) → list_eq eqb key name ≡ c → lookup_name name new ≡ position name (take (i + 1) ts)
+    go true e =
+      let same = same-name key name e in
+      let none-key : position key (take i ts) ≡ None = sym (inv key) ∙ grind_qf only (absent) in
+      let none-name : position name (take i ts) ≡ None = rw (← same) none-key in
+      grind (new-is, lookup-inserted text_total key i name old asc, take_next ts i found,
+        position-snoc name (take i ts) p, eq-cmp name key, e, none-name, key-is, len)
+    go false e =
+      grind (new-is, lookup-inserted text_total key i name old asc, take_next ts i found,
+        position-snoc name (take i ts) p, eq-cmp name key, e, inv name, key-is, len)
+
+-- A step of building the index, when the name is there already: nothing changes.
+pub index-kept : (old : List (Bytes × ℕ)) (ts : List (Bytes × TensorInfo)) (i : ℕ) (p : Bytes × TensorInfo)
+    (key : Bytes)
+    → ((name : Bytes) → lookup_name name old ≡ position name (take i ts))
+    → get_elem? ts i ≡ Some p → key ≡ p.0
+    → is_some (lookup_name key old) ≡ true
+    → (name : Bytes) → lookup_name name old ≡ position name (take (i + 1) ts)
+index-kept old ts i p key inv found key-is present name =
+    go (list_eq eqb key name) refl (position name (take i ts)) refl
+  where
+    go : (c : Bool) → list_eq eqb key name ≡ c → (r : Option ℕ) → position name (take i ts) ≡ r
+        → lookup_name name old ≡ position name (take (i + 1) ts)
+    go _ _ (Some j) r = grind (take_next ts i found, position-snoc name (take i ts) p, r, inv name)
+    go true e None r =
+      let same = same-name key name e in
+      let some-key : is_some (position key (take i ts)) ≡ true = ap is_some (sym (inv key)) ∙ present in
+      let some-name : is_some (position name (take i ts)) ≡ true = rw (← same) some-key in
+      absurd (grind (some-name, r))
+    go false e None r = grind (take_next ts i found, position-snoc name (take i ts) p, r, inv name, e, key-is)
+
+-- A tensor at a place of a walk from `start` to `end` is ordered and ends by `end`.
+pub at-inside : (start end : ℕ) (ts : List (Bytes × TensorInfo)) (i : ℕ) (p : Bytes × TensorInfo)
+    → walk start ts ≡ Ok end → get_elem? ts i ≡ Some p
+    → (p.1.data_offsets.0 ≤ p.1.data_offsets.1) × (p.1.data_offsets.1 ≤ end)
+at-inside start end [] i p _ found = absurd (cc only found)
+at-inside start end (q ∷ qs) zero p is found =
+    let step = walk-step start end q qs is in
+    let same : q ≡ p = cc only found in
+    (rw (← same) step.1, rw (← same) step.2)
+at-inside start end (q ∷ qs) (suc j) p is found =
+    at-inside q.1.data_offsets.1 end qs j p (walk-step start end q qs is).3 found
+
+-- A place that holds a tensor is inside the list.
+pub found-below : (ts : List (Bytes × TensorInfo)) (j : ℕ) (p : Bytes × TensorInfo) → get_elem? ts j ≡ Some p
+    → j < length ts
+found-below [] j p found = absurd (cc only found)
+found-below (q ∷ qs) zero p found = omega
+found-below (q ∷ qs) (suc k) p found = omega (found-below qs k p found)
+
+-- What the index finds for a name, it finds at the first place of that name.
+pub index-found : (index : List (Bytes × ℕ)) (ts : List (Bytes × TensorInfo)) (name : Bytes) (j : ℕ)
+    → ((n : Bytes) → lookup_name n index ≡ position n ts) → lookup_name name index ≡ Some j
+    → (p : Bytes × TensorInfo) × (get_elem? ts j ≡ Some p) × (find name ts ≡ Some p)
+index-found index ts name j inv found = position-some name ts j (sym (inv name) ∙ found)

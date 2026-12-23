@@ -11,7 +11,7 @@ pub from Rattle.core.specs.Text.Str use is_utf8
 from Rattle.core.specs.Traits.Cmp use Ordering, list_cmp, nat_cmp
 from Rattle.json_codec.specs use decode, legal, write
 from Rattle.json_shape.specs use syntax
-from Rattle.std.specs.Collections.BTree use altered
+from Rattle.std.specs.Collections.BTree use altered, lookup as btree_lookup
 from std.Option use some
 from Rattle.core.specs.Sequences.Slice use between
 from RattleOwnership.References use RefValue
@@ -470,6 +470,19 @@ views bytes (p ∷ ps) = (p.0, p.1.dtype, p.1.shape, slice bytes p.1) ∷ views 
 abbrev pub find : Bytes → List (Bytes × TensorInfo) → Option (Bytes × TensorInfo)
 find _ [] = None
 find name (p ∷ ps) = cond (list_eq eqb p.0 name) (Some p) (find name ps)
+
+abbrev pub later : Option ℕ → Option ℕ
+later None = None
+later (Some i) = Some (suc i)
+
+-- The place of the first tensor with this name.
+abbrev pub position : Bytes → List (Bytes × TensorInfo) → Option ℕ
+position _ [] = None
+position name (p ∷ ps) = cond (list_eq eqb p.0 name) (Some 0) (later (position name ps))
+
+-- What a map from names finds for this name.
+abbrev pub lookup_name : {V : Type 0} → Bytes → List (Bytes × V) → Option V
+lookup_name name map = btree_lookup (list_cmp nat_cmp name) map
 
 abbrev pub firsts : List (Bytes × TensorInfo) → List Bytes
 firsts [] = []

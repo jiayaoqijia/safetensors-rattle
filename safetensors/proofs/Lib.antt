@@ -5,6 +5,7 @@ pub mod Numbers
 pub mod Text
 pub mod Lists
 pub mod Walk
+pub mod Index
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.safetensors.crate.needs use usize_of-returns-in_err-value-goal, usize_of-returns-in_err-value-2-goal
@@ -28,6 +29,16 @@ from Rattle.safetensors.crate.proofs.Lists use snoc-step, views-step, before-con
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.safetensors.crate.proofs.Walk use walk-step
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_lists
+
+from Rattle.safetensors.crate.needs use index_of-loop-i-preserved-goal, index_of-returns-goal,
+    impl-SafeTensors-data-tensor-in_bounds-value-goal, impl-SafeTensors-data-tensor-view-requires-goal,
+    impl-SafeTensors-data-tensor-returns-goal
+from Rattle.safetensors.crate.proofs.Index use found-below, index-found, index-added, index-kept, position-some, position-none, at-inside
+from native.List use take-length, lengths
+from Rattle.safetensors.specs use position, lookup_name, find
+from RattleGenerated.Prelude use length, take, ◌<◌, ◌≤◌, ◌≡◌, Some, None
+from std.Path use ap
+from native.List use get_elem?
 
 pub ruleset default_tactic = (auto, with_iterators, with_lists, with_elements, before-consed, before-done, keyed-step, walk-step, names-step, views-step, snoc-step, append_assoc, equal_clones)
 
@@ -63,3 +74,78 @@ to_string-returns known = elim known.match-from_utf8.branch [
       let v = rw way.in-Err.is at known.from_utf8.ensures.value in
       grind (way.value-is, not-utf8 _ v)
 ]
+
+
+pub index_of-loop-i-preserved {𝓁} : index_of-loop-i-preserved-goal {𝓁}
+index_of-loop-i-preserved known =
+  let ts = known.args.tensors.now in
+  let i = known.loop-i.i in
+  let key-is = known.copy_of-key.ensures.value ∙ known.as_bytes.ensures.same in
+  let below : i < length ts = omega (known.loop-i-test.is, known.len.ensures.value) in
+  let next : known.i.result ≤ length ts = omega (known.i.is, below) in
+  elim known.if-not-contains_key.branch [
+    | inl way ↦
+        let absent = sym known.contains_key.ensures.value ∙ way.if-not-contains_key.is in
+        let new-is = way.index-is ∙ way.insert.ensures.value.1.1 in
+        let len : length (take i ts) ≡ i = grind (lengths, below) in
+        (rw (known.i.is) (index-added known.loop-i.index known.if-not-contains_key.index ts i
+           known.element-tensors.value known.copy_of-key.result way.insert.ensures.value.1.0.0.ascends
+           known.loop-i.invariant.0 known.element-tensors.is key-is len absent new-is), next)
+    | inr way ↦
+        let present = sym known.contains_key.ensures.value ∙ way.if-not-contains_key.is in
+        (rw (known.i.is, way.index-is) (index-kept known.loop-i.index ts i known.element-tensors.value
+           known.copy_of-key.result known.loop-i.invariant.0 known.element-tensors.is key-is present), next)
+  ]
+
+pub index_of-returns {𝓁} : index_of-returns-goal {𝓁}
+index_of-returns known name =
+  let ts = known.args.tensors.now in
+  let all : known.loop-i.i ≡ length ts = omega (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.1) in
+  known.loop-i.invariant.0 name ∙ ap (position name) (ap (λ n. take n ts) all ∙ take-length ts)
+
+pub impl-SafeTensors-data-tensor-in_bounds-value {𝓁} : impl-SafeTensors-data-tensor-in_bounds-value-goal {𝓁}
+impl-SafeTensors-data-tensor-in_bounds-value known =
+  let st = known.args.self.now in
+  let seen : lookup_name known.copy_of-key.result st.index ≡ Some known.in-Some.field-0.now =
+    grind_qf only (known.get.ensures.value, known.in-Some.is) in
+  let at = index-found st.index st.metadata.tensors known.copy_of-key.result known.in-Some.field-0.now
+    known.ranges.self-invariant.indexed seen in
+  rw (known.deref.ensures.value) (found-below st.metadata.tensors known.in-Some.field-0.now at.0 at.1)
+
+pub impl-SafeTensors-data-tensor-view-requires {𝓁} : impl-SafeTensors-data-tensor-view-requires-goal {𝓁}
+impl-SafeTensors-data-tensor-view-requires known =
+  let st = known.args.self.now in
+  let seen : lookup_name known.copy_of-key.result st.index ≡ Some known.in-Some.field-0.now =
+    grind_qf only (known.get.ensures.value, known.in-Some.is) in
+  let at = index-found st.index st.metadata.tensors known.copy_of-key.result known.in-Some.field-0.now
+    known.ranges.self-invariant.indexed seen in
+  let here : get_elem? st.metadata.tensors known.in-Some.field-0.now ≡ Some known.element-value.value =
+    rw (← known.deref.ensures.value) known.element-value.is in
+  let same : at.0 ≡ known.element-value.value = cc only (at.1, here) in
+  let inside = at-inside 0 (length st.data.now) st.metadata.tensors known.in-Some.field-0.now
+    known.element-value.value known.ranges.self-invariant.fits here in
+  record { unnamed-1 = inside.0; unnamed-2 = inside.1 }
+
+pub impl-SafeTensors-data-tensor-returns {𝓁} : impl-SafeTensors-data-tensor-returns-goal {𝓁}
+impl-SafeTensors-data-tensor-returns known =
+  let st = known.args.self.now in
+  let key-is : known.copy_of-key.result ≡ known.args.tensor_name.now =
+    known.copy_of-key.ensures.value ∙ known.as_bytes.ensures.same in
+  elim known.match-get.branch [
+    | inl way ↦
+        let seen : lookup_name known.copy_of-key.result st.index ≡ Some way.in-Some.field-0.now =
+          grind_qf only (known.get.ensures.value, way.in-Some.is) in
+        let at = index-found st.index st.metadata.tensors known.copy_of-key.result way.in-Some.field-0.now
+          known.ranges.self-invariant.indexed seen in
+        let here : get_elem? st.metadata.tensors way.in-Some.field-0.now ≡ Some way.element-value.value =
+          rw (← way.deref.ensures.value) way.element-value.is in
+        let same : at.0 ≡ way.element-value.value = cc only (at.1, here) in
+        rw (way.value-is) (way.element-value.value, rw (← key-is, ← same) at.2, way.view.ensures.value)
+    | inr way ↦
+        let seen : lookup_name known.copy_of-key.result st.index ≡ None =
+          grind_qf only (known.get.ensures.value, way.in-None.is) in
+        let none : find known.copy_of-key.result st.metadata.tensors ≡ None =
+          position-none known.copy_of-key.result st.metadata.tensors
+            (sym (known.ranges.self-invariant.indexed known.copy_of-key.result) ∙ seen) in
+        rw (way.value-is) (rw (← key-is) none, grind_qf only (way.from.ensures.value))
+  ]
