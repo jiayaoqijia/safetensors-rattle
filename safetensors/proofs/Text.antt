@@ -1,0 +1,13 @@
+from Rattle.core.specs.Lemmas.Text.Str use test_out
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from RattleGenerated.Prelude use Bool, List, false, true, ℕ, ◌≡◌
+from std.Path use refl
+
+-- The test says no to bytes that aren't UTF-8.
+pub not-utf8 : (bytes : List ℕ) → ¬ IsUtf8 bytes → is_utf8 bytes ≡ false
+not-utf8 bytes bad = go (is_utf8 bytes) refl
+  where
+    go : (c : Bool) → is_utf8 bytes ≡ c → c ≡ false
+    go true e = absurd (bad (test_out bytes e))
+    go false _ = refl

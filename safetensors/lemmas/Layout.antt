@@ -1,0 +1,89 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a layout that `walk` accepts gives: every tensor lies between the start and the end, is as long as its type
+-- and shape need, and ends before any later tensor starts, so no two tensors share a byte.
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, eqb, false, ltb, not, true, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌,
+    ◌≤◌
+from Rattle.safetensors.specs.Format use Bytes, fits, size_of, walk
+from Rattle.safetensors.types use SafeTensorError, TensorInfo
+from std.Path use refl, sym
+
+-- Each item of a list has the property.
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All _ [] = ⊤
+All P (x ∷ xs) = P x × All P xs
+
+-- A tensor lies between `lo` and `hi`, and is as long as its type and shape need.
+abbrev pub Inside : ℕ → ℕ → Bytes × TensorInfo → Type 0
+Inside lo hi p =
+    (lo ≤ p.1.data_offsets.0) × (p.1.data_offsets.0 ≤ p.1.data_offsets.1) × (p.1.data_offsets.1 ≤ hi)
+      × (size_of p.1 ≡ Ok (p.1.data_offsets.1 - p.1.data_offsets.0))
+
+-- What `fits` passes on, when it gives Ok.
+pub fits-ok : (t : TensorInfo) (r rest : Result ℕ SafeTensorError) (end : ℕ) → fits t r rest ≡ Ok end
+    → (r ≡ Ok (t.data_offsets.1 - t.data_offsets.0)) × (rest ≡ Ok end)
+fits-ok t (Err e) rest end is = absurd (cc only is)
+fits-ok t (Ok size) rest end is = go (eqb (t.data_offsets.1 - t.data_offsets.0) size) refl
+  where
+    go : (c : Bool) → eqb (t.data_offsets.1 - t.data_offsets.0) size ≡ c
+        → (◌≡◌ {A = Result ℕ SafeTensorError} (Ok size) (Ok (t.data_offsets.1 - t.data_offsets.0))) × (rest ≡ Ok end)
+    go true e = (grind_qf only (e), grind_qf only (e, is))
+    go false e = absurd (grind_qf only (e, is))
+
+-- A walk that reaches its end never goes back.
+pub walk-ends : (start end : ℕ) (ts : List (Bytes × TensorInfo)) → walk start ts ≡ Ok end → start ≤ end
+walk-ends start end [] is = grind (is)
+walk-ends start end (p ∷ ps) is =
+    go (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) refl
+      (walk-ends p.1.data_offsets.1 end ps)
+  where
+    go : (c : Bool) → (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ c
+        → (walk p.1.data_offsets.1 ps ≡ Ok end → p.1.data_offsets.1 ≤ end) → start ≤ end
+    go true e _ = absurd (grind_qf only (e, is))
+    go false e rec =
+      let later = (fits-ok p.1 (size_of p.1) (walk p.1.data_offsets.1 ps) end (grind_qf only (e, is))).1 in
+      grind (e, rec later)
+
+-- The first tensor of a walk that reaches `end` starts at `start` and fits before `end`, and the rest walks on from
+-- where it ends.
+pub walk-step : (start end : ℕ) (p : Bytes × TensorInfo) (ps : List (Bytes × TensorInfo))
+    → walk start (p ∷ ps) ≡ Ok end
+    → (p.1.data_offsets.0 ≡ start) × Inside start end p × (walk p.1.data_offsets.1 ps ≡ Ok end)
+walk-step start end p ps is = go (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) refl
+  where
+    go : (c : Bool) → (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ c
+        → (p.1.data_offsets.0 ≡ start) × Inside start end p × (walk p.1.data_offsets.1 ps ≡ Ok end)
+    go true e = absurd (grind_qf only (e, is))
+    go false e =
+      let both = fits-ok p.1 (size_of p.1) (walk p.1.data_offsets.1 ps) end (grind_qf only (e, is)) in
+      let ends = walk-ends p.1.data_offsets.1 end ps both.1 in
+      (grind (e), (grind (e), grind (e), ends, both.0), both.1)
+
+-- Every tensor of a walk from `start` to `end` lies between them, for any `lo` at most `start`.
+pub walk-inside : (lo start end : ℕ) (ts : List (Bytes × TensorInfo)) → lo ≤ start → walk start ts ≡ Ok end
+    → All (Inside lo end) ts
+walk-inside lo start end [] _ _ = tt
+walk-inside lo start end (p ∷ ps) below is =
+    let step = walk-step start end p ps is in
+    ((omega (below, step.0), step.1.1, step.1.2, step.1.3),
+      walk-inside lo p.1.data_offsets.1 end ps (omega (below, step.0, step.1.1)) step.2)
+
+-- A tensor somewhere in a walk from `start` starts at `start` or later.
+pub walk-later : (start end : ℕ) (front : List (Bytes × TensorInfo)) (p : Bytes × TensorInfo)
+    (back : List (Bytes × TensorInfo)) → walk start (front ++ (p ∷ back)) ≡ Ok end → start ≤ p.1.data_offsets.0
+walk-later start end [] p back is = omega ((walk-step start end p back is).0)
+walk-later start end (q ∷ front) p back is =
+    let step = walk-step start end q (front ++ (p ∷ back)) is in
+    omega (step.0, step.1.1, walk-later q.1.data_offsets.1 end front p back step.2)
+
+-- In a walk, every tensor ends before any later one starts: no two tensors share a byte.
+pub walk-apart : (start end : ℕ) (front : List (Bytes × TensorInfo)) (p : Bytes × TensorInfo)
+    (back : List (Bytes × TensorInfo)) → walk start (front ++ (p ∷ back)) ≡ Ok end
+    → All (λ q. q.1.data_offsets.1 ≤ p.1.data_offsets.0) front
+walk-apart start end [] p back is = tt
+walk-apart start end (q ∷ front) p back is =
+    let step = walk-step start end q (front ++ (p ∷ back)) is in
+    (walk-later q.1.data_offsets.1 end front p back step.2, walk-apart q.1.data_offsets.1 end front p back step.2)

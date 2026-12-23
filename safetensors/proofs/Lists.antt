@@ -1,0 +1,42 @@
+from RattleGenerated.Prelude use List, None, Option, Some, [], ◌++◌, ◌∷◌, ◌≡◌
+from Rattle.safetensors.specs use Bytes, Shows, shown, views, before, consed, firsts, keyed, place_key, strs
+from Rattle.safetensors.types use TensorInfo, TensorView
+from RattleOwnership.References use RefValue
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub before-consed : {A : Type 0} (front : List A) (x : A) (rest : Option (List A))
+    → before front (consed x rest) ≡ before (front ++ [ x ]) rest
+before-consed front x None = refl
+before-consed front x (Some r) = rw (append_assoc front [ x ] r) refl
+
+pub before-done : {A : Type 0} (front : List A) → before front (Some []) ≡ Some front
+before-done front = rw (append-nil front) refl
+
+pub keyed-step : (acc : List (Bytes × (Bytes × TensorInfo))) (p : Bytes × TensorInfo) (rest : List (Bytes × TensorInfo))
+    → (acc ++ [ (place_key p.0 p.1, p) ]) ++ keyed rest ≡ acc ++ keyed (p ∷ rest)
+keyed-step acc p rest = append_assoc acc [ (place_key p.0 p.1, p) ] (keyed rest)
+
+pub strs-snoc : (xs : List (RefValue Bytes)) (s : RefValue Bytes) → strs (xs ++ [ s ]) ≡ strs xs ++ [ s.now ]
+strs-snoc [] s = refl
+strs-snoc (x ∷ xs) s = rw (strs-snoc xs s) refl
+
+pub names-step : (out : List (RefValue Bytes)) (s : RefValue Bytes) (p : Bytes × TensorInfo) (rest : List (Bytes × TensorInfo))
+    → s.now ≡ p.0 → strs (out ++ [ s ]) ++ firsts rest ≡ strs out ++ firsts (p ∷ rest)
+names-step out s p rest same = rw (strs-snoc out s, append_assoc (strs out) [ s.now ] (firsts rest), same) refl
+
+pub shown-snoc : (out : List (Bytes × TensorView)) (v : Bytes × TensorView) → shown (out ++ [ v ]) ≡ shown out ++ shown [ v ]
+shown-snoc [] v = refl
+shown-snoc (x ∷ xs) v = rw (shown-snoc xs v) refl
+
+pub views-step : (bytes : Bytes) (out : List (Bytes × TensorView)) (v : Bytes × TensorView)
+    (p : Bytes × TensorInfo) (rest : List (Bytes × TensorInfo))
+    → shown [ v ] ≡ views bytes [ p ]
+    → shown (out ++ [ v ]) ++ views bytes rest ≡ shown out ++ views bytes (p ∷ rest)
+views-step bytes out v p rest same =
+    ap (λ x. x ++ views bytes rest) (shown-snoc out v)
+      ∙ append_assoc (shown out) (shown [ v ]) (views bytes rest)
+      ∙ ap (λ x. shown out ++ (x ++ views bytes rest)) same
+
+pub snoc-step : {A : Type 0} (acc : List A) (x : A) (rest : List A) → (acc ++ [ x ]) ++ rest ≡ acc ++ (x ∷ rest)
+snoc-step acc x rest = append_assoc acc [ x ] rest

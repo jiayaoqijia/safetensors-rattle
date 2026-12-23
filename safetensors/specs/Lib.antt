@@ -1,0 +1,11 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The safetensors format: the definitions are in `Format`, and theorems about them for users in `Lemmas`.
+
+pub mod Format
+pub mod Lemmas
+
+pub from Rattle.safetensors.specs.Format use
+    Bytes, Token, Tape, bits, rank, name, dtype_of, present, digits, below64, usize_of, opens, closes, metadata_key, dtype_key, shape_key, offsets_key, start, fail, on_start, on_top, on_top_value, on_meta, on_meta_value, info, finish, on_info, set_dtype, on_info_value, push_num, pair_of, on_nums, on_skip, step, run, text_of, texts, tokens_of, frame, list_cmp_bytes, table, elements, size_bits, size_of, fits, walk, place_key, keyed, consed, texts_of, by_place, both_texts, strings, before, with_meta, meta_of, made, accepted, parse, ends, read_metadata, needs, view_error, slice, Shows, Shown, shown, views, find, firsts, strs, last, start_at, powers, positive, spelled, spell, comma, sym, numbers, info_tokens, pair_tokens, tensor_tokens, meta_tokens, has, header_tokens, tagged, values, sorted, file_key, in_file_order, sorted_pairs, lay, spaces, padded, framed, sorted_meta, written, serialize
+pub from Rattle.core.specs.Text.Str use is_utf8

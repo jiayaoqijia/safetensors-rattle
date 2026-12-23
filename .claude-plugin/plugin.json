@@ -1,0 +1,12 @@
+{
+  "name": "safetensors-rattle",
+  "version": "0.1.0",
+  "description": "Use safetensors-rattle, the safetensors file format of the Rust crate safetensors with proofs for Rattle: deserialize and read_metadata accept exactly the files of a written definition and refuse every other byte string without a panic, each tensor's data is the slice its header names and no two share a byte, and serialize writes the definition's file.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/safetensors-rattle",
+  "repository": "https://github.com/jiayaoqijia/safetensors-rattle"
+}

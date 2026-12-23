@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Numbers
+pub mod Text
+pub mod Lists
+pub mod Walk
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.safetensors.crate.needs use usize_of-returns-in_err-value-goal, usize_of-returns-in_err-value-2-goal
+from Rattle.safetensors.crate.proofs.Numbers use usize-overflow
+from Rattle.safetensors.crate.proofs.Text use not-utf8
+from Rattle.safetensors.crate.needs use utf8-returns-goal
+from Rattle.core.specs.Lemmas.Text.Str use test_in
+from std.Path use sym, ◌∙◌
+from RattleGenerated.Prelude use inl, inr
+
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirst
+from Rattle.core.specs.Traits.Iterator.Counted use WhileExact, drains_exact
+from Rattle.core.specs.Lemmas.Traits.Iterator use collects_all
+from Rattle.safetensors.crate.needs use entries-returns-goal, to_string-returns-goal
+from Rattle.std.contracts use
+    collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+
+from std.List use append_assoc
+from Rattle.safetensors.crate.proofs.Lists use snoc-step, views-step, before-consed, before-done, keyed-step, names-step
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.safetensors.crate.proofs.Walk use walk-step
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_lists
+
+pub ruleset default_tactic = (auto, with_iterators, with_lists, with_elements, before-consed, before-done, keyed-step, walk-step, names-step, views-step, snoc-step, append_assoc, equal_clones)
+
+pub usize_of-returns-in_err-value {𝓁} : usize_of-returns-in_err-value-goal {𝓁}
+usize_of-returns-in_err-value known = grind (usize-overflow)
+
+pub usize_of-returns-in_err-value-2 {𝓁} : usize_of-returns-in_err-value-2-goal {𝓁}
+usize_of-returns-in_err-value-2 known = grind (usize-overflow)
+
+pub utf8-returns {𝓁} : utf8-returns-goal {𝓁}
+utf8-returns known = elim known.match-from_utf8.branch [
+  | inl way ↦
+      let v = rw way.in-Ok.is at known.from_utf8.ensures.value in way.value-is ∙ sym (test_in v.0)
+  | inr way ↦
+      let v = rw way.in-Err.is at known.from_utf8.ensures.value in way.value-is ∙ sym (not-utf8 _ v)
+]
+
+pub entries-returns {𝓁}
+    : ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+    → ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+    → entries-returns-goal {𝓁}
+entries-returns g known =
+    let (all, exact, _) = known.into_iter.ensures.value in
+    let drains = collects_all (Lifted (WhileExact YieldsFirst)) known.into_iter.result _ known.collect.ensures.value in
+    drains_exact {𝓁} known.into_iter.result known.collect.result exact drains ∙ all
+
+pub to_string-returns {𝓁} : to_string-returns-goal {𝓁}
+to_string-returns known = elim known.match-from_utf8.branch [
+  | inl way ↦
+      let v = rw way.in-Ok.is at known.from_utf8.ensures.value in
+      grind (way.value-is, test_in v.0, v.1)
+  | inr way ↦
+      let v = rw way.in-Err.is at known.from_utf8.ensures.value in
+      grind (way.value-is, not-utf8 _ v)
+]

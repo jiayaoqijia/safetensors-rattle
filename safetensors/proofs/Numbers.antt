@@ -1,0 +1,33 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌,
+    ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.safetensors.specs use below64, digits, usize_of
+from std.Path use refl, sym, ◌∙◌
+
+-- Reading digits never makes the number smaller.
+pub digits-grow : (acc v : ℕ) (bs : List ℕ) → digits acc bs ≡ Some v → acc ≤ v
+digits-grow acc v [] e = grind (e)
+digits-grow acc v (b ∷ bs) e = go (leb 48 b && leb b 57) refl (digits-grow (acc * 10 + (b - 48)) v bs)
+  where
+    go : (c : Bool) → (leb 48 b && leb b 57) ≡ c
+        → (digits (acc * 10 + (b - 48)) bs ≡ Some v → acc * 10 + (b - 48) ≤ v) → acc ≤ v
+    go true is later = omega (later (grind_qf only (is, e)))
+    go false is _ = absurd (cc only (is, e))
+
+pub big-none : (acc : ℕ) (bs : List ℕ) → 2 ^ 64 ≤ acc → below64 (digits acc bs) ≡ None
+big-none acc bs big = go (digits acc bs) refl
+  where
+    go : (r : Option ℕ) → digits acc bs ≡ r → below64 r ≡ None
+    go None _ = refl
+    go (Some v) e = grind (digits-grow acc v bs e, big)
+
+-- Once the value passes 2^64, the text isn't a `usize`.
+pub usize-overflow : (text rest : List ℕ) (value b : ℕ)
+    → digits value (b ∷ rest) ≡ digits 0 text → 48 ≤ b → b ≤ 57 → 2 ^ 64 ≤ value * 10 + (b - 48)
+    → usize_of text ≡ None
+usize-overflow [] rest value b same low high big =
+    absurd (omega (digits-grow (value * 10 + (b - 48)) 0 rest (grind_qf only (same, low, high)), big))
+usize-overflow (c ∷ cs) rest value b same low high big =
+    let moved : digits value (b ∷ rest) ≡ digits (value * 10 + (b - 48)) rest = grind_qf only (low, high) in
+    rw (← same, moved) (big-none (value * 10 + (b - 48)) rest big)

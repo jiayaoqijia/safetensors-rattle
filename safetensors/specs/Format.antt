@@ -1,0 +1,609 @@
+-- The safetensors format. A file is 8 bytes that give the header's length n, then n bytes of JSON, then the
+-- tensors' bytes. This file defines which files are valid and what they hold.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Traits.Cmp use list_eq
+from RattleGenerated.Prelude use
+    Bool, Err, Ok, Result, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true,
+    ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌/◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_little_endian
+pub from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Traits.Cmp use Ordering, list_cmp, nat_cmp
+from Rattle.json_codec.specs use decode, legal, write
+from Rattle.json_shape.specs use syntax
+from Rattle.std.specs.Collections.BTree use altered
+from std.Option use some
+from Rattle.core.specs.Sequences.Slice use between
+from RattleOwnership.References use RefValue
+from Rattle.safetensors.types use
+    Dtype, Machine, Metadata, SafeTensorError, TensorInfo, TensorView, InvalidTensorView, HeaderTooLarge, InvalidHeader, InvalidHeaderDeserialization,
+    MetadataIncompleteBuffer, HeaderTooSmall, InvalidHeaderLength,
+    InvalidOffset, MisalignedSlice, TensorInvalidInfo, ValidationOverflow,
+    BOOL, F4, F6_E2M3, F6_E3M2, U8, I8, F8_E5M2, F8_E4M3, F8_E8M0, F8_E4M3FNUZ, F8_E5M2FNUZ, I16, U16, F16, BF16,
+    I32, U32, F32, C64, F64, I64, U64
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Token : Type 0
+Token = ℕ × Bytes
+
+abbrev pub Tape : Type 0
+Tape = List Token
+
+-- ---- Types of elements
+
+abbrev pub bits : Dtype → ℕ
+bits BOOL = 8
+bits F4 = 4
+bits F6_E2M3 = 6
+bits F6_E3M2 = 6
+bits U8 = 8
+bits I8 = 8
+bits F8_E5M2 = 8
+bits F8_E4M3 = 8
+bits F8_E8M0 = 8
+bits F8_E4M3FNUZ = 8
+bits F8_E5M2FNUZ = 8
+bits I16 = 16
+bits U16 = 16
+bits F16 = 16
+bits BF16 = 16
+bits I32 = 32
+bits U32 = 32
+bits F32 = 32
+bits C64 = 64
+bits F64 = 64
+bits I64 = 64
+bits U64 = 64
+
+abbrev pub rank : Dtype → ℕ
+rank BOOL = 0
+rank F4 = 1
+rank F6_E2M3 = 2
+rank F6_E3M2 = 3
+rank U8 = 4
+rank I8 = 5
+rank F8_E5M2 = 6
+rank F8_E4M3 = 7
+rank F8_E8M0 = 8
+rank F8_E4M3FNUZ = 9
+rank F8_E5M2FNUZ = 10
+rank I16 = 11
+rank U16 = 12
+rank F16 = 13
+rank BF16 = 14
+rank I32 = 15
+rank U32 = 16
+rank F32 = 17
+rank C64 = 18
+rank F64 = 19
+rank I64 = 20
+rank U64 = 21
+
+abbrev pub name : Dtype → Bytes
+name BOOL = [ 66, 79, 79, 76 ]
+name F4 = [ 70, 52 ]
+name F6_E2M3 = [ 70, 54, 95, 69, 50, 77, 51 ]
+name F6_E3M2 = [ 70, 54, 95, 69, 51, 77, 50 ]
+name U8 = [ 85, 56 ]
+name I8 = [ 73, 56 ]
+name F8_E5M2 = [ 70, 56, 95, 69, 53, 77, 50 ]
+name F8_E4M3 = [ 70, 56, 95, 69, 52, 77, 51 ]
+name F8_E8M0 = [ 70, 56, 95, 69, 56, 77, 48 ]
+name F8_E4M3FNUZ = [ 70, 56, 95, 69, 52, 77, 51, 70, 78, 85, 90 ]
+name F8_E5M2FNUZ = [ 70, 56, 95, 69, 53, 77, 50, 70, 78, 85, 90 ]
+name I16 = [ 73, 49, 54 ]
+name U16 = [ 85, 49, 54 ]
+name F16 = [ 70, 49, 54 ]
+name BF16 = [ 66, 70, 49, 54 ]
+name I32 = [ 73, 51, 50 ]
+name U32 = [ 85, 51, 50 ]
+name F32 = [ 70, 51, 50 ]
+name C64 = [ 67, 54, 52 ]
+name F64 = [ 70, 54, 52 ]
+name I64 = [ 73, 54, 52 ]
+name U64 = [ 85, 54, 52 ]
+
+abbrev pub dtype_of : Bytes → Option Dtype
+dtype_of b =
+    cond (list_eq eqb b [ 66, 79, 79, 76 ]) (Some BOOL) (
+    cond (list_eq eqb b [ 70, 52 ]) (Some F4) (
+    cond (list_eq eqb b [ 70, 54, 95, 69, 50, 77, 51 ]) (Some F6_E2M3) (
+    cond (list_eq eqb b [ 70, 54, 95, 69, 51, 77, 50 ]) (Some F6_E3M2) (
+    cond (list_eq eqb b [ 85, 56 ]) (Some U8) (
+    cond (list_eq eqb b [ 73, 56 ]) (Some I8) (
+    cond (list_eq eqb b [ 70, 56, 95, 69, 53, 77, 50 ]) (Some F8_E5M2) (
+    cond (list_eq eqb b [ 70, 56, 95, 69, 52, 77, 51 ]) (Some F8_E4M3) (
+    cond (list_eq eqb b [ 70, 56, 95, 69, 56, 77, 48 ]) (Some F8_E8M0) (
+    cond (list_eq eqb b [ 70, 56, 95, 69, 52, 77, 51, 70, 78, 85, 90 ]) (Some F8_E4M3FNUZ) (
+    cond (list_eq eqb b [ 70, 56, 95, 69, 53, 77, 50, 70, 78, 85, 90 ]) (Some F8_E5M2FNUZ) (
+    cond (list_eq eqb b [ 73, 49, 54 ]) (Some I16) (
+    cond (list_eq eqb b [ 85, 49, 54 ]) (Some U16) (
+    cond (list_eq eqb b [ 70, 49, 54 ]) (Some F16) (
+    cond (list_eq eqb b [ 66, 70, 49, 54 ]) (Some BF16) (
+    cond (list_eq eqb b [ 73, 51, 50 ]) (Some I32) (
+    cond (list_eq eqb b [ 85, 51, 50 ]) (Some U32) (
+    cond (list_eq eqb b [ 70, 51, 50 ]) (Some F32) (
+    cond (list_eq eqb b [ 67, 54, 52 ]) (Some C64) (
+    cond (list_eq eqb b [ 70, 54, 52 ]) (Some F64) (
+    cond (list_eq eqb b [ 73, 54, 52 ]) (Some I64) (
+    cond (list_eq eqb b [ 85, 54, 52 ]) (Some U64) (
+    None))))))))))))))))))))))
+
+-- ---- Numbers
+
+abbrev pub present : {A : Type 0} → Option A → Bool
+present None = false
+present (Some _) = true
+
+-- A `usize` in a header is a number token of digits only, below 2^64.
+abbrev pub digits : ℕ → Bytes → Option ℕ
+digits acc [] = Some acc
+digits acc (b ∷ bs) = cond (leb 48 b && leb b 57) (digits (acc * 10 + (b - 48)) bs) None
+
+abbrev pub below64 : Option ℕ → Option ℕ
+below64 None = None
+below64 (Some v) = cond (ltb v (2 ^ 64)) (Some v) None
+
+abbrev pub usize_of : Bytes → Option ℕ
+usize_of [] = None
+usize_of (b ∷ bs) = below64 (digits 0 (b ∷ bs))
+
+-- ---- The header, token by token
+
+-- The tokens are those of `json_codec`: 34 a decoded string, 48 a number's spelling, and the byte of each other
+-- symbol. A header must also be one JSON value (`json_shape.syntax`), so this machine needn't look at commas and
+-- colons. It accepts in mode 10. Mode 11 refuses, and stays.
+
+abbrev pub opens : ℕ → Bool
+opens tag = eqb tag 91 || eqb tag 123
+
+abbrev pub closes : ℕ → Bool
+closes tag = eqb tag 93 || eqb tag 125
+
+abbrev pub metadata_key : Bytes
+metadata_key = [ 95, 95, 109, 101, 116, 97, 100, 97, 116, 97, 95, 95 ]
+
+abbrev pub dtype_key : Bytes
+dtype_key = [ 100, 116, 121, 112, 101 ]
+
+abbrev pub shape_key : Bytes
+shape_key = [ 115, 104, 97, 112, 101 ]
+
+abbrev pub offsets_key : Bytes
+offsets_key = [ 100, 97, 116, 97, 95, 111, 102, 102, 115, 101, 116, 115 ]
+
+abbrev pub start : Machine
+start = record {
+  mode = 0; depth = 0; meta_seen = 0; key = []; field = []; dtype = None; shape = None; offsets = None;
+  nums = []; meta = []; members = [];
+}
+
+abbrev pub fail : Machine → Machine
+fail m = record m { mode = 11 }
+
+abbrev pub on_start : Machine → Token → Machine
+on_start m t = cond (eqb t.0 123) (record m { mode = 1 }) (fail m)
+
+-- In the header object, before a name.
+abbrev pub on_top : Machine → Token → Machine
+on_top m t =
+    cond (eqb t.0 34) (record m { mode = 2; key = t.1 })
+    (cond (eqb t.0 125) (record m { mode = 10 })
+    (cond (eqb t.0 44) m (fail m)))
+
+-- After a name: `__metadata__` is null or an object, at most once; any other name is a tensor's object.
+abbrev pub on_top_value : Machine → Token → Machine
+on_top_value m t =
+    cond (eqb t.0 58) m
+    (cond (list_eq eqb m.key metadata_key)
+      (cond (not (eqb m.meta_seen 0)) (fail m)
+      (cond (eqb t.0 110) (record m { mode = 1; meta_seen = 1 })
+      (cond (eqb t.0 123) (record m { mode = 3; meta_seen = 2 }) (fail m))))
+      (cond (eqb t.0 123) (record m { mode = 5; dtype = None; shape = None; offsets = None }) (fail m)))
+
+-- In `__metadata__`, before a name.
+abbrev pub on_meta : Machine → Token → Machine
+on_meta m t =
+    cond (eqb t.0 34) (record m { mode = 4; field = t.1 })
+    (cond (eqb t.0 125) (record m { mode = 1 })
+    (cond (eqb t.0 44) m (fail m)))
+
+-- Each value in `__metadata__` is a string.
+abbrev pub on_meta_value : Machine → Token → Machine
+on_meta_value m t =
+    cond (eqb t.0 58) m
+    (cond (eqb t.0 34) (record m { mode = 3; meta = m.meta ++ [ (m.field, t.1) ] }) (fail m))
+
+abbrev pub info : Dtype → List ℕ → ℕ × ℕ → TensorInfo
+info d s o = record { dtype = d; shape = s; data_offsets = o }
+
+-- A tensor's object ends: it needs all three fields.
+abbrev pub finish : Machine → Machine
+finish m =
+    elim m.dtype [
+      | None ↦ fail m
+      | Some d ↦ elim m.offsets [
+          | None ↦ fail m
+          | Some o ↦ elim m.shape [
+              | None ↦ fail m
+              | Some s ↦ record m { mode = 1; shape = None; members = m.members ++ [ (m.key, info d s o) ] }
+            ]
+        ]
+    ]
+
+-- In a tensor's object, before a field's name.
+abbrev pub on_info : Machine → Token → Machine
+on_info m t =
+    cond (eqb t.0 34) (record m { mode = 6; field = t.1 })
+    (cond (eqb t.0 125) (finish m)
+    (cond (eqb t.0 44) m (fail m)))
+
+abbrev pub set_dtype : Machine → Option Dtype → Machine
+set_dtype m None = fail m
+set_dtype m (Some d) = record m { mode = 5; dtype = Some d }
+
+-- A field's value. `dtype`, `shape` and `data_offsets` at most once each; another field may hold anything.
+abbrev pub on_info_value : Machine → Token → Machine
+on_info_value m t =
+    cond (eqb t.0 58) m
+    (cond (list_eq eqb m.field dtype_key)
+      (cond (present m.dtype || not (eqb t.0 34)) (fail m) (set_dtype m (dtype_of t.1)))
+    (cond (list_eq eqb m.field shape_key)
+      (cond (present m.shape || not (eqb t.0 91)) (fail m) (record m { mode = 7; nums = [] }))
+    (cond (list_eq eqb m.field offsets_key)
+      (cond (present m.offsets || not (eqb t.0 91)) (fail m) (record m { mode = 8; nums = [] }))
+    (cond (opens t.0) (record m { mode = 9; depth = 1 }) (record m { mode = 5 })))))
+
+abbrev pub push_num : Machine → Option ℕ → Machine
+push_num m None = fail m
+push_num m (Some v) = record m { nums = m.nums ++ [ v ] }
+
+abbrev pub pair_of : Machine → List ℕ → Machine
+pair_of m (a ∷ b ∷ []) = record m { mode = 5; nums = []; offsets = Some (a, b) }
+pair_of m _ = record m { mode = 11; nums = [] }
+
+-- The numbers of `shape` (mode 7) or of `data_offsets` (mode 8), which are two.
+abbrev pub on_nums : Machine → Token → Machine
+on_nums m t =
+    cond (eqb t.0 48) (push_num m (usize_of t.1))
+    (cond (eqb t.0 93)
+      (cond (eqb m.mode 7) (record m { mode = 5; nums = []; shape = Some m.nums }) (pair_of m m.nums))
+    (cond (eqb t.0 44) m (fail m)))
+
+-- The value of a field that isn't read, to its end. With the header object and the tensor's, at most 127 levels.
+abbrev pub on_skip : Machine → Token → Machine
+on_skip m t =
+    cond (opens t.0) (cond (ltb 124 m.depth) (fail m) (record m { depth = m.depth + 1 }))
+    (cond (closes t.0)
+      (cond (eqb m.depth 1) (record m { mode = 5; depth = 0 }) (record m { depth = m.depth - 1 }))
+      m)
+
+abbrev pub step : Machine → Token → Machine
+step m t =
+    cond (eqb m.mode 0) (on_start m t)
+    (cond (eqb m.mode 1) (on_top m t)
+    (cond (eqb m.mode 2) (on_top_value m t)
+    (cond (eqb m.mode 3) (on_meta m t)
+    (cond (eqb m.mode 4) (on_meta_value m t)
+    (cond (eqb m.mode 5) (on_info m t)
+    (cond (eqb m.mode 6) (on_info_value m t)
+    (cond (eqb m.mode 7) (on_nums m t)
+    (cond (eqb m.mode 8) (on_nums m t)
+    (cond (eqb m.mode 9) (on_skip m t) (fail m))))))))))
+
+abbrev pub run : Machine → Tape → Machine
+run m [] = m
+run m (t ∷ ts) = run (step m t) ts
+
+-- ---- From bytes to tokens
+
+
+abbrev pub text_of : Bytes → Option Bytes
+text_of b = cond (is_utf8 b) (Some b) None
+
+abbrev pub texts : Tape → Bool
+texts [] = true
+texts (t ∷ ts) = is_utf8 t.1 && texts ts
+
+abbrev pub tokens_of : Bytes → Option Tape
+tokens_of h = elim (decode h) [
+  | None ↦ None
+  | Some ts ↦ cond (legal false ts && syntax ts && texts ts) (Some ts) None
+]
+
+-- ---- The frame
+
+abbrev pub frame : Bytes → Result ℕ SafeTensorError
+frame b =
+    cond (ltb (length b) 8) (Err HeaderTooSmall)
+    (cond (ltb 100000000 (of_little_endian (take 8 b))) (Err HeaderTooLarge)
+    (cond (ltb (length b - 8) (of_little_endian (take 8 b))) (Err InvalidHeaderLength)
+      (Ok (of_little_endian (take 8 b)))))
+
+-- ---- Names
+
+-- How `Vec<u8>` and `String` compare: byte by byte.
+abbrev pub list_cmp_bytes : Bytes → Bytes → Ordering
+list_cmp_bytes = list_cmp nat_cmp
+
+-- Insert each entry in an ordered map, in turn: a later value replaces an earlier one with the same name.
+abbrev pub table : {K V : Type 0} → (K → K → Ordering) → List (K × V) → List (K × V) → List (K × V)
+table cmp acc [] = acc
+table cmp acc (kv ∷ rest) = table cmp (altered (cmp kv.0) (some kv) (some kv.1) acc) rest
+
+-- ---- Places
+
+-- The number of elements, if no product on the way reaches 2^64.
+abbrev pub elements : ℕ → List ℕ → Option ℕ
+elements acc [] = Some acc
+elements acc (d ∷ ds) = cond (ltb (acc * d) (2 ^ 64)) (elements (acc * d) ds) None
+
+abbrev pub size_bits : Dtype → ℕ → Result ℕ SafeTensorError
+size_bits d k =
+    cond (ltb (k * bits d) (2 ^ 64))
+      (cond (eqb ((k * bits d) % 8) 0) (Ok ((k * bits d) / 8)) (Err MisalignedSlice))
+      (Err ValidationOverflow)
+
+-- How many bytes a tensor's type and shape need.
+abbrev pub size_of : TensorInfo → Result ℕ SafeTensorError
+size_of t = elim (elements 1 t.shape) [ | None ↦ Err ValidationOverflow | Some k ↦ size_bits t.dtype k ]
+
+abbrev pub fits : TensorInfo → Result ℕ SafeTensorError → Result ℕ SafeTensorError → Result ℕ SafeTensorError
+fits t (Err e) _ = Err e
+fits t (Ok size) rest = cond (eqb (t.data_offsets.1 - t.data_offsets.0) size) rest (Err TensorInvalidInfo)
+
+-- The tensors lie one after the other from `start`, each as long as its type and shape need. Gives the end.
+abbrev pub walk : ℕ → List (Bytes × TensorInfo) → Result ℕ SafeTensorError
+walk start [] = Ok start
+walk start (p ∷ ps) =
+    cond (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) (Err (InvalidOffset p.0))
+      (fits p.1 (size_of p.1) (walk p.1.data_offsets.1 ps))
+
+-- 8 bytes of each offset, most significant first, then the name: these keys sort by offsets, then by name.
+abbrev pub place_key : Bytes → TensorInfo → Bytes
+place_key name t = big_endian 8 t.data_offsets.0 ++ big_endian 8 t.data_offsets.1 ++ name
+
+abbrev pub keyed : List (Bytes × TensorInfo) → List (Bytes × (Bytes × TensorInfo))
+keyed [] = []
+keyed (p ∷ ps) = (place_key p.0 p.1, p) ∷ keyed ps
+
+abbrev pub consed : {A : Type 0} → A → Option (List A) → Option (List A)
+consed _ None = None
+consed x (Some r) = Some (x ∷ r)
+
+abbrev pub texts_of : {V : Type 0} → List (Bytes × (Bytes × V)) → Option (List (Bytes × V))
+texts_of [] = Some []
+texts_of (p ∷ ps) = cond (is_utf8 p.1.0) (consed p.1 (texts_of ps)) None
+
+abbrev pub by_place : List (Bytes × TensorInfo) → Option (List (Bytes × TensorInfo))
+by_place named = texts_of (table list_cmp_bytes [] (keyed named))
+
+abbrev pub both_texts : List (Bytes × Bytes) → Option (List (Bytes × Bytes))
+both_texts [] = Some []
+both_texts (p ∷ ps) =
+    cond (is_utf8 p.0 && is_utf8 p.1) (consed p (both_texts ps)) None
+
+abbrev pub strings : List (Bytes × Bytes) → Option (List (Bytes × Bytes))
+strings pairs = both_texts (table list_cmp_bytes [] pairs)
+
+-- What a loop has given so far, before what is left.
+abbrev pub before : {A : Type 0} → List A → Option (List A) → Option (List A)
+before _ None = None
+before front (Some r) = Some (front ++ r)
+
+-- ---- Reading a file
+
+abbrev pub with_meta : Option (List (Bytes × Bytes)) → Option (Option (List (Bytes × Bytes)))
+with_meta None = None
+with_meta (Some s) = Some (Some s)
+
+abbrev pub meta_of : Machine → Option (Option (List (Bytes × Bytes)))
+meta_of m = cond (eqb m.meta_seen 2) (with_meta (strings m.meta)) (Some None)
+
+abbrev pub made : Option (List (Bytes × Bytes)) → Option (List (Bytes × TensorInfo)) → Result Metadata SafeTensorError
+made _ None = Err InvalidHeaderDeserialization
+made meta (Some ts) = Ok (record { metadata = meta; tensors = ts })
+
+abbrev pub accepted : Machine → Result Metadata SafeTensorError
+accepted m =
+    cond (not (eqb m.mode 10)) (Err InvalidHeaderDeserialization)
+      (elim (meta_of m) [
+        | None ↦ Err InvalidHeaderDeserialization
+        | Some meta ↦ made meta (by_place (table list_cmp_bytes [] m.members))
+      ])
+
+-- What a header says. It is UTF-8, one JSON value of the shape that the machine reads, and its strings are UTF-8.
+abbrev pub parse : Bytes → Result Metadata SafeTensorError
+parse h =
+    cond (not (is_utf8 h)) (Err InvalidHeader)
+      (elim (tokens_of h) [ | None ↦ Err InvalidHeaderDeserialization | Some ts ↦ accepted (run start ts) ])
+
+abbrev pub ends : ℕ → ℕ → ℕ → Metadata → Result (ℕ × Metadata) SafeTensorError
+ends len n end md = cond (eqb (end + 8 + n) len) (Ok (n, md)) (Err MetadataIncompleteBuffer)
+
+-- A file: the header's length, the header, and the tensors one after the other to the end of the file.
+abbrev pub read_metadata : Bytes → Result (ℕ × Metadata) SafeTensorError
+read_metadata b =
+    elim (frame b) [
+      | Err e ↦ Err e
+      | Ok n ↦ elim (parse (take n (drop 8 b))) [
+          | Err e ↦ Err e
+          | Ok md ↦ elim (walk 0 md.tensors) [ | Err e ↦ Err e | Ok end ↦ ends (length b) n end md ]
+        ]
+    ]
+
+-- ---- Views
+
+-- The error that `TensorView::new` gives for this type, shape and length, if any.
+abbrev pub needs : Dtype → List ℕ → Result ℕ SafeTensorError
+needs d s = elim (elements 1 s) [ | None ↦ Err ValidationOverflow | Some k ↦ size_bits d k ]
+
+abbrev pub view_error : Dtype → List ℕ → ℕ → Option SafeTensorError
+view_error d s len = elim (needs d s) [
+  | Err e ↦ Some e
+  | Ok size ↦ cond (eqb size len) None (Some InvalidTensorView)
+]
+
+-- The bytes of a tensor: those between its offsets.
+abbrev pub slice : Bytes → TensorInfo → Bytes
+slice bytes t = between bytes t.data_offsets.0 t.data_offsets.1
+
+abbrev pub Shows : Bytes → TensorInfo → TensorView → Type 0
+Shows bytes t v = (v.dtype ≡ t.dtype) × (v.shape ≡ t.shape) × (v.data.now ≡ slice bytes t)
+
+-- What a view says: its name, type, shape and bytes.
+abbrev pub Shown : Type 0
+Shown = Bytes × Dtype × List ℕ × Bytes
+
+abbrev pub shown : List (Bytes × TensorView) → List Shown
+shown [] = []
+shown (v ∷ vs) = (v.0, v.1.dtype, v.1.shape, v.1.data.now) ∷ shown vs
+
+-- The views of a file's tensors.
+abbrev pub views : Bytes → List (Bytes × TensorInfo) → List Shown
+views _ [] = []
+views bytes (p ∷ ps) = (p.0, p.1.dtype, p.1.shape, slice bytes p.1) ∷ views bytes ps
+
+-- The first tensor with this name. A header's names are distinct, so it is the only one.
+abbrev pub find : Bytes → List (Bytes × TensorInfo) → Option (Bytes × TensorInfo)
+find _ [] = None
+find name (p ∷ ps) = cond (list_eq eqb p.0 name) (Some p) (find name ps)
+
+abbrev pub firsts : List (Bytes × TensorInfo) → List Bytes
+firsts [] = []
+firsts (p ∷ ps) = p.0 ∷ firsts ps
+
+abbrev pub strs : List (RefValue Bytes) → List Bytes
+strs [] = []
+strs (s ∷ ss) = s.now ∷ strs ss
+
+abbrev pub last : {A : Type 0} → List A → Option A
+last [] = None
+last (x ∷ []) = Some x
+last (x ∷ y ∷ rest) = last (y ∷ rest)
+
+-- Where the tensor at this index starts, if the tensors lie one after the other from 0: where the one before ends.
+abbrev pub start_at : List (Bytes × TensorInfo) → ℕ → ℕ
+start_at _ zero = 0
+start_at [] (suc _) = 0
+start_at (p ∷ ps) (suc zero) = p.1.data_offsets.1
+start_at (p ∷ ps) (suc (suc i)) = start_at ps (suc i)
+
+-- ---- Writing a file
+
+abbrev pub powers : List ℕ
+powers = [ 10000000000000000000, 1000000000000000000, 100000000000000000, 10000000000000000,
+  1000000000000000, 100000000000000, 10000000000000, 1000000000000, 100000000000,
+  10000000000, 1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1 ]
+
+abbrev pub positive : List ℕ → Bool
+positive [] = true
+positive (p ∷ ps) = ltb 0 p && positive ps
+
+abbrev pub spelled : ℕ → Bytes → List ℕ → Bytes
+spelled _ out [] = out
+spelled n out (p ∷ ps) =
+    spelled n (cond (not (eqb (length out) 0) || not (eqb (n / p % 10) 0) || eqb p 1) (out ++ [ 48 + n / p % 10 ]) out) ps
+
+-- The decimal spelling of a number below 2^64, without leading zeros.
+abbrev pub spell : ℕ → Bytes
+spell n = spelled n [] powers
+
+abbrev pub comma : Token
+comma = (44, [])
+
+abbrev pub sym : ℕ → Token
+sym b = (b, [])
+
+abbrev pub numbers : Bool → List ℕ → Tape
+numbers _ [] = []
+numbers first (d ∷ ds) = cond first [] [ comma ] ++ [ (48, spell d) ] ++ numbers false ds
+
+abbrev pub info_tokens : TensorInfo → Tape
+info_tokens t =
+    [ sym 123, (34, dtype_key), sym 58, (34, name t.dtype), comma, (34, shape_key), sym 58, sym 91 ]
+    ++ numbers true t.shape
+    ++ [ sym 93, comma, (34, offsets_key), sym 58, sym 91, (48, spell t.data_offsets.0), comma,
+         (48, spell t.data_offsets.1), sym 93, sym 125 ]
+
+abbrev pub pair_tokens : Bool → List (Bytes × Bytes) → Tape
+pair_tokens _ [] = []
+pair_tokens first (p ∷ ps) = cond first [] [ comma ] ++ [ (34, p.0), sym 58, (34, p.1) ] ++ pair_tokens false ps
+
+abbrev pub tensor_tokens : Bool → List (Bytes × TensorInfo) → Tape
+tensor_tokens _ [] = []
+tensor_tokens first (p ∷ ps) =
+    cond first [] [ comma ] ++ [ (34, p.0), sym 58 ] ++ info_tokens p.1 ++ tensor_tokens false ps
+
+abbrev pub meta_tokens : Option (List (Bytes × Bytes)) → Tape
+meta_tokens None = []
+meta_tokens (Some ps) = [ (34, metadata_key), sym 58, sym 123 ] ++ pair_tokens true ps ++ [ sym 125 ]
+
+abbrev pub has : {A : Type 0} → Option A → Bool
+has None = false
+has (Some _) = true
+
+-- The tokens of a header: `__metadata__` first, if there is one, then the tensors in order.
+abbrev pub header_tokens : Option (List (Bytes × Bytes)) → List (Bytes × TensorInfo) → Tape
+header_tokens meta ts = [ sym 123 ] ++ meta_tokens meta ++ tensor_tokens (not (has meta)) ts ++ [ sym 125 ]
+
+abbrev pub tagged : {V : Type 0} → (Bytes × V → Bytes) → List (Bytes × V) → List (Bytes × (Bytes × V))
+tagged _ [] = []
+tagged key (x ∷ xs) = (key x, x) ∷ tagged key xs
+
+abbrev pub values : {K V : Type 0} → List (K × V) → List V
+values [] = []
+values (kv ∷ rest) = kv.1 ∷ values rest
+
+abbrev pub sorted : {V : Type 0} → (Bytes × V → Bytes) → List (Bytes × V) → List (Bytes × V)
+sorted key xs = values (table list_cmp_bytes [] (tagged key xs))
+
+abbrev pub file_key : Bytes × TensorView → Bytes
+file_key x = (21 - rank x.1.dtype) ∷ x.0
+
+-- By name, the last of each name kept, then by type, the widest first, and by name.
+abbrev pub in_file_order : List (Bytes × TensorView) → List (Bytes × TensorView)
+in_file_order xs = sorted file_key (sorted (λ x. x.0) xs)
+
+abbrev pub sorted_pairs : List (Bytes × Bytes) → List (Bytes × Bytes)
+sorted_pairs xs = sorted (λ x. x.0) xs
+
+-- Each tensor's offsets, one after the other from `off`, and the bytes in that order; none if an end passes 2^64.
+abbrev pub lay : ℕ → List (Bytes × TensorInfo) → Bytes → List (Bytes × TensorView)
+    → Option (List (Bytes × TensorInfo) × Bytes)
+lay _ infos body [] = Some (infos, body)
+lay off infos body (x ∷ xs) =
+    cond (ltb (off + length x.1.data.now) (2 ^ 64))
+      (lay (off + length x.1.data.now)
+        (infos ++ [ (x.0, record { dtype = x.1.dtype; shape = x.1.shape; data_offsets = (off, off + length x.1.data.now) }) ])
+        (body ++ x.1.data.now) xs)
+      None
+
+abbrev pub spaces : Bytes
+spaces = [ 32, 32, 32, 32, 32, 32, 32, 32 ]
+
+-- A header padded with spaces to a multiple of 8 bytes.
+abbrev pub padded : Bytes → Bytes
+padded h = h ++ take ((8 - length h % 8) % 8) spaces
+
+abbrev pub framed : Bytes → Bytes → Result Bytes SafeTensorError
+framed h body = cond (ltb 100000000 (length h)) (Err HeaderTooLarge) (Ok (little_endian 8 (length h) ++ h ++ body))
+
+abbrev pub sorted_meta : Option (List (Bytes × Bytes)) → Option (List (Bytes × Bytes))
+sorted_meta None = None
+sorted_meta (Some ps) = Some (sorted_pairs ps)
+
+abbrev pub written : Option (List (Bytes × Bytes)) → List (Bytes × TensorInfo) × Bytes → Result Bytes SafeTensorError
+written meta laid = elim (walk 0 laid.0) [
+  | Err e ↦ Err e
+  | Ok _ ↦ framed (padded (write (header_tokens (sorted_meta meta) laid.0))) laid.1
+]
+
+-- A file of these tensors and strings.
+abbrev pub serialize : List (Bytes × TensorView) → Option (List (Bytes × Bytes)) → Result Bytes SafeTensorError
+serialize xs meta = elim (lay 0 [] [] (in_file_order xs)) [
+  | None ↦ Err ValidationOverflow
+  | Some laid ↦ written meta laid
+]

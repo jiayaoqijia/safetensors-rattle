@@ -1,0 +1,18 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleGenerated.Prelude use length
+
+from Rattle.example.crate.needs use end_of-loop-entry-init-goal
+from Rattle.safetensors.specs.Lemmas.Layout use walk-inside
+
+-- The file's invariant says that its tensors walk from 0 to the end of the data, and the lemma gives each one inside.
+pub end_of-loop-entry-init {𝓁} : end_of-loop-entry-init-goal {𝓁}
+end_of-loop-entry-init known =
+    let inside = walk-inside 0 0 (length known.args.st.now.data.now) known.args.st.now.metadata.tensors (omega)
+      known.ranges.st-invariant.fits in
+    grind (inside, known.into_iter.ensures.value, known.tensors.ensures.value, known.metadata.ensures.value)

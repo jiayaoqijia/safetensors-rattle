@@ -1,0 +1,125 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.std.contracts use
+    collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+from Rattle.safetensors.crate.given use
+    copy_of-given, spell-given, number_tokens-given, pair_tokens-given, header_tokens-given, in_file_order-given,
+    sorted_pairs-given, serialize-given,
+    impl-SafeTensors-data-tensors-given, impl-SafeTensors-data-tensor-given, impl-SafeTensors-data-names-given,
+    by_name-given, by_place-given, elements-given, strings-given, walk-given, run-given, texts-given, usize_of-given
+from Rattle.safetensors.specs use positive, shown, views, spelled, numbers, tensor_tokens, sym, tagged, file_key, values, lay,
+    spell as spell_spec, pair_tokens as pair_tokens_spec, header_tokens as header_tokens_spec, find, firsts, strs, before, both_texts, digits, keyed, list_cmp_bytes, start, step, table, texts_of
+from Rattle.safetensors.specs use elements as elements_spec, walk as walk_spec
+from Rattle.safetensors.specs use texts as texts_spec
+from Rattle.safetensors.specs use run as run_spec
+from RattleGenerated.Prelude use true, ◌∷◌, List, Ok, Option, Some, [], drop, length, take, ◌-◌, ◌≤◌, ℕ, ◌++◌, ◌≡◌, ◌<◌
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-tok = λ now. run_spec now.m now.tok-iterator ≡ run_spec start now.tokens.now;
+}
+
+abbrev pub usize_of {𝓁} : usize_of-given {𝓁, _}
+usize_of = record {
+  loop-b = λ now. digits now.value now.b-iterator ≡ digits 0 now.text.now;
+}
+
+abbrev pub texts {𝓁} : texts-given {𝓁, _}
+texts = record {
+  loop-tok = λ now. texts_spec now.tok-iterator ≡ texts_spec now.tokens.now;
+}
+
+abbrev pub by_name {𝓁}
+    : ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+    → ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+    → (g : _) → by_name-given {𝓁, _} g
+by_name g = record {
+  loop-kv = λ now. table g.K-Ord.cmp now.map now.kv-iterator ≡ table g.K-Ord.cmp [] now.args.members;
+}
+
+abbrev pub elements {𝓁} : elements-given {𝓁, _}
+elements = record {
+  loop-d = λ now. elements_spec now.count now.d-iterator ≡ elements_spec 1 now.shape.now;
+}
+
+abbrev pub walk {𝓁} : walk-given {𝓁, _}
+walk = record {
+  loop-entry = λ now. walk_spec now.start now.entry-iterator ≡ walk_spec 0 now.tensors.now;
+}
+
+abbrev pub by_place {𝓁} : by_place-given {𝓁, _}
+by_place = record {
+  loop-entry = λ now. now.keyed ++ keyed now.entry-iterator ≡ keyed now.args.named;
+  loop-item = λ now. before now.out (texts_of now.item-iterator) ≡ texts_of now.item-iterator-initial;
+}
+
+abbrev pub strings {𝓁} : strings-given {𝓁, _}
+strings = record {
+  loop-item = λ now. before now.out (both_texts now.item-iterator) ≡ both_texts now.item-iterator-initial;
+}
+
+abbrev pub impl-SafeTensors-data-tensors {𝓁} : impl-SafeTensors-data-tensors-given {𝓁, _}
+impl-SafeTensors-data-tensors = record {
+  loop-entry = λ now.
+      (walk_spec now.start now.entry-iterator ≡ Ok (length now.self.now.data.now))
+      × (shown now.out ++ views now.self.now.data.now now.entry-iterator
+          ≡ views now.self.now.data.now now.self.now.metadata.tensors);
+}
+
+abbrev pub impl-SafeTensors-data-tensor {𝓁} : impl-SafeTensors-data-tensor-given {𝓁, _}
+impl-SafeTensors-data-tensor = record {
+  loop-entry = λ now.
+      (walk_spec now.start now.entry-iterator ≡ Ok (length now.self.now.data.now))
+      × (find now.tensor_name.now now.entry-iterator ≡ find now.tensor_name.now now.self.now.metadata.tensors);
+}
+
+abbrev pub impl-SafeTensors-data-names {𝓁} : impl-SafeTensors-data-names-given {𝓁, _}
+impl-SafeTensors-data-names = record {
+  loop-entry = λ now. strs now.out ++ firsts now.entry-iterator ≡ firsts now.self.now.metadata.tensors;
+}
+
+abbrev pub spell {𝓁} : spell-given {𝓁, _}
+spell = record {
+  loop-p = λ now. (spelled now.n now.out now.p-iterator ≡ spell_spec now.n) × (positive now.p-iterator ≡ true);
+}
+
+abbrev pub number_tokens {𝓁} : number_tokens-given {𝓁, _}
+number_tokens = record {
+  loop-d = λ now. now.out.old ++ numbers now.first now.d-iterator ≡ now.args.out.old ++ numbers true now.numbers.now;
+}
+
+abbrev pub pair_tokens {𝓁} : pair_tokens-given {𝓁, _}
+pair_tokens = record {
+  loop-pair = λ now. now.out.old ++ pair_tokens_spec now.first now.pair-iterator
+      ≡ now.args.out.old ++ pair_tokens_spec true now.pairs.now;
+}
+
+abbrev pub header_tokens {𝓁} : header_tokens-given {𝓁, _}
+header_tokens = record {
+  loop-entry = λ now. now.out ++ tensor_tokens now.first now.entry-iterator ++ [ sym 125 ]
+      ≡ header_tokens_spec now.metadata.now now.tensors.now;
+}
+
+abbrev pub in_file_order {𝓁} : in_file_order-given {𝓁, _}
+in_file_order = record {
+  loop-item = λ now. now.named ++ tagged (λ x. x.0) now.item-iterator ≡ tagged (λ x. x.0) now.args.items;
+  loop-e = λ now. now.ranked ++ tagged file_key (values now.e-iterator) ≡ tagged file_key (values now.e-iterator-initial);
+  loop-f = λ now. now.out ++ values now.f-iterator ≡ values now.f-iterator-initial;
+}
+
+abbrev pub sorted_pairs {𝓁} : sorted_pairs-given {𝓁, _}
+sorted_pairs = record {
+  loop-pair = λ now. now.keyed ++ tagged (λ x. x.0) now.pair-iterator ≡ tagged (λ x. x.0) now.args.pairs;
+  loop-e = λ now. now.out ++ values now.e-iterator ≡ values now.e-iterator-initial;
+}
+
+abbrev pub serialize {𝓁} : serialize-given {𝓁, _}
+serialize = record {
+  loop-item = λ now. lay now.offset now.infos now.body now.item-iterator ≡ lay 0 [] [] now.item-iterator-initial;
+}
+
+abbrev pub copy_of {𝓁} : copy_of-given {𝓁, _}
+copy_of = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now;
+}

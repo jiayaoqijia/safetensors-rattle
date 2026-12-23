@@ -1,0 +1,1034 @@
+//! The safetensors format: a header that names each tensor's type, shape and place, and the tensors' bytes.
+//! The reader accepts exactly the files of the definition in `specs`, and for any bytes it gives an answer.
+#![targets("x86_64-linux")]
+#![total]
+
+use std::collections::BTreeMap;
+
+/// The largest header that is read, in bytes.
+pub const MAX_HEADER_SIZE: usize = 100000000;
+
+/// The type of a tensor's elements.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum Dtype {
+    BOOL,
+    F4,
+    F6_E2M3,
+    F6_E3M2,
+    U8,
+    I8,
+    F8_E5M2,
+    F8_E4M3,
+    F8_E8M0,
+    F8_E4M3FNUZ,
+    F8_E5M2FNUZ,
+    I16,
+    U16,
+    F16,
+    BF16,
+    I32,
+    U32,
+    F32,
+    C64,
+    F64,
+    I64,
+    U64,
+}
+
+/// The type with this name in a header.
+pub fn dtype_of(b: &[u8]) -> Option<Dtype>
+    ensures { result ≡ specs.dtype_of b.now }
+{
+    if b == b"BOOL" { return Some(Dtype::BOOL); }
+    if b == b"F4" { return Some(Dtype::F4); }
+    if b == b"F6_E2M3" { return Some(Dtype::F6_E2M3); }
+    if b == b"F6_E3M2" { return Some(Dtype::F6_E3M2); }
+    if b == b"U8" { return Some(Dtype::U8); }
+    if b == b"I8" { return Some(Dtype::I8); }
+    if b == b"F8_E5M2" { return Some(Dtype::F8_E5M2); }
+    if b == b"F8_E4M3" { return Some(Dtype::F8_E4M3); }
+    if b == b"F8_E8M0" { return Some(Dtype::F8_E8M0); }
+    if b == b"F8_E4M3FNUZ" { return Some(Dtype::F8_E4M3FNUZ); }
+    if b == b"F8_E5M2FNUZ" { return Some(Dtype::F8_E5M2FNUZ); }
+    if b == b"I16" { return Some(Dtype::I16); }
+    if b == b"U16" { return Some(Dtype::U16); }
+    if b == b"F16" { return Some(Dtype::F16); }
+    if b == b"BF16" { return Some(Dtype::BF16); }
+    if b == b"I32" { return Some(Dtype::I32); }
+    if b == b"U32" { return Some(Dtype::U32); }
+    if b == b"F32" { return Some(Dtype::F32); }
+    if b == b"C64" { return Some(Dtype::C64); }
+    if b == b"F64" { return Some(Dtype::F64); }
+    if b == b"I64" { return Some(Dtype::I64); }
+    if b == b"U64" { return Some(Dtype::U64); }
+    None
+}
+
+impl Dtype {
+    /// The size of one element in bits.
+    pub fn bitsize(&self) -> usize
+        ensures { result ≡ specs.bits self.now }
+    {
+        match *self {
+            Dtype::BOOL => 8,
+            Dtype::F4 => 4,
+            Dtype::F6_E2M3 => 6,
+            Dtype::F6_E3M2 => 6,
+            Dtype::U8 => 8,
+            Dtype::I8 => 8,
+            Dtype::F8_E5M2 => 8,
+            Dtype::F8_E4M3 => 8,
+            Dtype::F8_E8M0 => 8,
+            Dtype::F8_E4M3FNUZ => 8,
+            Dtype::F8_E5M2FNUZ => 8,
+            Dtype::I16 => 16,
+            Dtype::U16 => 16,
+            Dtype::F16 => 16,
+            Dtype::BF16 => 16,
+            Dtype::I32 => 32,
+            Dtype::U32 => 32,
+            Dtype::F32 => 32,
+            Dtype::C64 => 64,
+            Dtype::F64 => 64,
+            Dtype::I64 => 64,
+            Dtype::U64 => 64,
+        }
+    }
+
+    /// The place in the order of types; a file keeps the widest first.
+    pub fn rank(&self) -> u8
+        ensures { result ≡ specs.rank self.now }
+    {
+        match *self {
+            Dtype::BOOL => 0,
+            Dtype::F4 => 1,
+            Dtype::F6_E2M3 => 2,
+            Dtype::F6_E3M2 => 3,
+            Dtype::U8 => 4,
+            Dtype::I8 => 5,
+            Dtype::F8_E5M2 => 6,
+            Dtype::F8_E4M3 => 7,
+            Dtype::F8_E8M0 => 8,
+            Dtype::F8_E4M3FNUZ => 9,
+            Dtype::F8_E5M2FNUZ => 10,
+            Dtype::I16 => 11,
+            Dtype::U16 => 12,
+            Dtype::F16 => 13,
+            Dtype::BF16 => 14,
+            Dtype::I32 => 15,
+            Dtype::U32 => 16,
+            Dtype::F32 => 17,
+            Dtype::C64 => 18,
+            Dtype::F64 => 19,
+            Dtype::I64 => 20,
+            Dtype::U64 => 21,
+        }
+    }
+
+    /// The name in a header.
+    pub fn name(&self) -> &'static [u8]
+        ensures { result.now ≡ specs.name self.now }
+    {
+        match *self {
+            Dtype::BOOL => b"BOOL",
+            Dtype::F4 => b"F4",
+            Dtype::F6_E2M3 => b"F6_E2M3",
+            Dtype::F6_E3M2 => b"F6_E3M2",
+            Dtype::U8 => b"U8",
+            Dtype::I8 => b"I8",
+            Dtype::F8_E5M2 => b"F8_E5M2",
+            Dtype::F8_E4M3 => b"F8_E4M3",
+            Dtype::F8_E8M0 => b"F8_E8M0",
+            Dtype::F8_E4M3FNUZ => b"F8_E4M3FNUZ",
+            Dtype::F8_E5M2FNUZ => b"F8_E5M2FNUZ",
+            Dtype::I16 => b"I16",
+            Dtype::U16 => b"U16",
+            Dtype::F16 => b"F16",
+            Dtype::BF16 => b"BF16",
+            Dtype::I32 => b"I32",
+            Dtype::U32 => b"U32",
+            Dtype::F32 => b"F32",
+            Dtype::C64 => b"C64",
+            Dtype::F64 => b"F64",
+            Dtype::I64 => b"I64",
+            Dtype::U64 => b"U64",
+        }
+    }
+}
+
+
+/// The type, shape and place of one tensor, as a header gives them.
+#[derive(Clone, Drop)]
+pub struct TensorInfo {
+    pub dtype: Dtype,
+    pub shape: Vec<usize>,
+    pub data_offsets: (usize, usize),
+}
+
+/// Why bytes are not a safetensors file, or why a request can't be met.
+#[derive(Drop)]
+pub enum SafeTensorError {
+    /// The header isn't UTF-8.
+    InvalidHeader,
+    /// The header isn't JSON of the format's shape.
+    InvalidHeaderDeserialization,
+    HeaderTooLarge,
+    HeaderTooSmall,
+    InvalidHeaderLength,
+    TensorNotFound(String),
+    /// A tensor's length isn't what its type and shape need.
+    TensorInvalidInfo,
+    /// A tensor doesn't start where the one before it ends.
+    InvalidOffset(String),
+    /// A size doesn't fit in a `usize`.
+    ValidationOverflow,
+    /// A view's bytes don't fit its type and shape.
+    InvalidTensorView,
+    /// The tensors don't end where the file ends.
+    MetadataIncompleteBuffer,
+    /// The elements don't fill whole bytes.
+    MisalignedSlice,
+}
+
+// ---- The header, token by token
+
+/// What the reader has seen of the header so far.
+#[derive(Drop)]
+pub struct Machine {
+    pub mode: u8,
+    pub depth: usize,
+    pub meta_seen: u8,
+    pub key: Vec<u8>,
+    pub field: Vec<u8>,
+    pub dtype: Option<Dtype>,
+    pub shape: Option<Vec<usize>>,
+    pub offsets: Option<(usize, usize)>,
+    pub nums: Vec<usize>,
+    pub meta: Vec<(Vec<u8>, Vec<u8>)>,
+    pub members: Vec<(Vec<u8>, TensorInfo)>,
+}
+
+fn opens(tag: u8) -> bool
+    ensures { result ≡ specs.opens tag }
+{
+    tag == b'[' || tag == b'{'
+}
+
+fn closes(tag: u8) -> bool
+    ensures { result ≡ specs.closes tag }
+{
+    tag == b']' || tag == b'}'
+}
+
+/// The value of a number token that is a `usize`: digits only, below 2^64.
+fn usize_of(text: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.usize_of text.now }
+{
+    if text.is_empty() { return None; }
+    let mut value: usize = 0;
+    for &b in text {
+        if b < b'0' || b > b'9' { return None; }
+        value = value.checked_mul(10)?;
+        value = value.checked_add((b - b'0') as usize)?;
+    }
+    Some(value)
+}
+
+impl Machine {
+    fn new() -> Machine
+        ensures { result ≡ specs.start }
+    {
+        Machine {
+            mode: 0,
+            depth: 0,
+            meta_seen: 0,
+            key: Vec::new(),
+            field: Vec::new(),
+            dtype: None,
+            shape: None,
+            offsets: None,
+            nums: Vec::new(),
+            meta: Vec::new(),
+            members: Vec::new(),
+        }
+    }
+
+    fn fail(&mut self)
+        ensures { self.new ≡ specs.fail self.old }
+    {
+        self.mode = 11;
+    }
+
+    fn on_start(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_start self.old tok.now }
+    {
+        if tok.0 == b'{' { self.mode = 1; } else { self.fail(); }
+    }
+
+    fn on_top(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_top self.old tok.now }
+    {
+        if tok.0 == 34 {
+            self.mode = 2;
+            self.key = tok.1.clone();
+        } else if tok.0 == b'}' {
+            self.mode = 10;
+        } else if tok.0 != b',' {
+            self.fail();
+        }
+    }
+
+    fn on_top_value(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_top_value self.old tok.now }
+    {
+        if tok.0 == b':' { return; }
+        if self.key.as_slice() == b"__metadata__" {
+            if self.meta_seen != 0 {
+                self.fail();
+            } else if tok.0 == b'n' {
+                self.mode = 1;
+                self.meta_seen = 1;
+            } else if tok.0 == b'{' {
+                self.mode = 3;
+                self.meta_seen = 2;
+            } else {
+                self.fail();
+            }
+        } else if tok.0 == b'{' {
+            self.mode = 5;
+            self.dtype = None;
+            self.shape = None;
+            self.offsets = None;
+        } else {
+            self.fail();
+        }
+    }
+
+    fn on_meta(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_meta self.old tok.now }
+    {
+        if tok.0 == 34 {
+            self.mode = 4;
+            self.field = tok.1.clone();
+        } else if tok.0 == b'}' {
+            self.mode = 1;
+        } else if tok.0 != b',' {
+            self.fail();
+        }
+    }
+
+    fn on_meta_value(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_meta_value self.old tok.now }
+    {
+        if tok.0 == b':' { return; }
+        if tok.0 == 34 {
+            self.mode = 3;
+            self.meta.push((self.field.clone(), tok.1.clone()));
+        } else {
+            self.fail();
+        }
+    }
+
+    fn finish(&mut self)
+        ensures { self.new ≡ specs.finish self.old }
+    {
+        let Some(dtype) = self.dtype else { return self.fail(); };
+        let Some(offsets) = self.offsets else { return self.fail(); };
+        let Some(shape) = self.shape.take() else { return self.fail(); };
+        self.mode = 1;
+        self.members.push((self.key.clone(), TensorInfo { dtype, shape, data_offsets: offsets }));
+    }
+
+    fn on_info(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_info self.old tok.now }
+    {
+        if tok.0 == 34 {
+            self.mode = 6;
+            self.field = tok.1.clone();
+        } else if tok.0 == b'}' {
+            self.finish();
+        } else if tok.0 != b',' {
+            self.fail();
+        }
+    }
+
+    fn on_info_value(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_info_value self.old tok.now }
+    {
+        if tok.0 == b':' { return; }
+        if self.field.as_slice() == b"dtype" {
+            if self.dtype.is_some() || tok.0 != 34 { return self.fail(); }
+            match dtype_of(&tok.1) {
+                Some(d) => {
+                    self.mode = 5;
+                    self.dtype = Some(d);
+                }
+                None => self.fail(),
+            }
+        } else if self.field.as_slice() == b"shape" {
+            if self.shape.is_some() || tok.0 != b'[' { return self.fail(); }
+            self.mode = 7;
+            self.nums = Vec::new();
+        } else if self.field.as_slice() == b"data_offsets" {
+            if self.offsets.is_some() || tok.0 != b'[' { return self.fail(); }
+            self.mode = 8;
+            self.nums = Vec::new();
+        } else if opens(tok.0) {
+            self.mode = 9;
+            self.depth = 1;
+        } else {
+            self.mode = 5;
+        }
+    }
+
+    fn on_nums(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_nums self.old tok.now }
+    {
+        if tok.0 == 48 {
+            match usize_of(&tok.1) {
+                Some(v) => self.nums.push(v),
+                None => self.fail(),
+            }
+        } else if tok.0 == b']' {
+            let nums = core::mem::take(&mut self.nums);
+            if self.mode == 7 {
+                self.mode = 5;
+                self.shape = Some(nums);
+            } else if nums.len() == 2 {
+                self.mode = 5;
+                self.offsets = Some((nums[0], nums[1]));
+            } else {
+                self.fail();
+            }
+        } else if tok.0 != b',' {
+            self.fail();
+        }
+    }
+
+    fn on_skip(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.on_skip self.old tok.now }
+    {
+        if opens(tok.0) {
+            if self.depth > 124 { self.fail(); } else { self.depth += 1; }
+        } else if closes(tok.0) {
+            if self.depth == 1 {
+                self.mode = 5;
+                self.depth = 0;
+            } else if self.depth > 1 {
+                self.depth -= 1;
+            }
+        }
+    }
+
+    fn step(&mut self, tok: &(u8, Vec<u8>))
+        ensures { self.new ≡ specs.step self.old tok.now }
+    {
+        match self.mode {
+            0 => self.on_start(tok),
+            1 => self.on_top(tok),
+            2 => self.on_top_value(tok),
+            3 => self.on_meta(tok),
+            4 => self.on_meta_value(tok),
+            5 => self.on_info(tok),
+            6 => self.on_info_value(tok),
+            7 => self.on_nums(tok),
+            8 => self.on_nums(tok),
+            9 => self.on_skip(tok),
+            _ => self.fail(),
+        }
+    }
+}
+
+/// Runs the machine over the tokens of a header.
+fn run(tokens: &[(u8, Vec<u8>)]) -> Machine
+    ensures { result ≡ specs.run specs.start tokens.now }
+{
+    let mut m = Machine::new();
+    for tok in tokens {
+        m.step(tok);
+    }
+    m
+}
+
+// ---- From bytes to tokens
+
+fn utf8(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_utf8 bytes.now }
+{
+    match core::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// The bytes as a `String`, if they are UTF-8.
+fn to_string(bytes: Vec<u8>) -> Option<String>
+    ensures { result ≡ specs.text_of bytes }
+{
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(_) => None,
+    }
+}
+
+/// Every string of the header, decoded, is UTF-8.
+fn texts(tokens: &[(u8, Vec<u8>)]) -> bool
+    ensures { result ≡ specs.texts tokens.now }
+{
+    for tok in tokens {
+        if !utf8(&tok.1) { return false; }
+    }
+    true
+}
+
+/// The tokens of a header that is one JSON value.
+fn tokens_of(header: &[u8]) -> Option<Vec<(u8, Vec<u8>)>>
+    ensures { result ≡ specs.tokens_of header.now }
+{
+    let tokens = json_codec::decode(header)?;
+    if json_codec::legal(&tokens) && json_shape::syntax(&tokens) && texts(&tokens) {
+        Some(tokens)
+    } else {
+        None
+    }
+}
+
+/// The header's length, from the first 8 bytes.
+fn frame(buffer: &[u8]) -> Result<usize, SafeTensorError>
+    ensures { result ≡ specs.frame buffer.now }
+{
+    if buffer.len() < 8 { return Err(SafeTensorError::HeaderTooSmall); }
+    let word = u64::from_le_bytes([
+        buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5], buffer[6], buffer[7],
+    ]);
+    if word > 100000000 { return Err(SafeTensorError::HeaderTooLarge); }
+    let n = word as usize;
+    if buffer.len() - 8 < n { return Err(SafeTensorError::InvalidHeaderLength); }
+    Ok(n)
+}
+
+/// Each name with the last value given for it, in the order of the names.
+fn by_name<K: Ord + Drop, V: Drop>(members: Vec<(K, V)>) -> BTreeMap<K, V>
+    ensures { result ≡ specs.table K-Ord.cmp [] members }
+{
+    let mut map = BTreeMap::new();
+    for kv in members {
+        let (k, v) = kv;
+        let _ = map.insert(k, v);
+    }
+    map
+}
+
+// ---- Places
+
+/// The number of elements of a shape; `None` if a product on the way passes `usize`.
+fn elements(shape: &[usize]) -> Option<usize>
+    ensures { result ≡ specs.elements 1 shape.now }
+{
+    let mut count: usize = 1;
+    for &d in shape {
+        count = count.checked_mul(d)?;
+    }
+    Some(count)
+}
+
+/// The length in bytes that a tensor's type and shape need.
+fn size_of(info: &TensorInfo) -> Result<usize, SafeTensorError>
+    ensures { result ≡ specs.size_of info.now }
+{
+    let Some(count) = elements(&info.shape) else { return Err(SafeTensorError::ValidationOverflow); };
+    let Some(bits) = count.checked_mul(info.dtype.bitsize()) else {
+        return Err(SafeTensorError::ValidationOverflow);
+    };
+    if bits % 8 != 0 { return Err(SafeTensorError::MisalignedSlice); }
+    Ok(bits / 8)
+}
+
+/// Checks that the tensors, in this order, lie one after the other from 0, and gives where the last ends.
+fn walk(tensors: &[(String, TensorInfo)]) -> Result<usize, SafeTensorError>
+    ensures { result ≡ specs.walk 0 tensors.now }
+{
+    let mut start: usize = 0;
+    for entry in tensors {
+        let (s, e) = entry.1.data_offsets;
+        if s != start || e < s { return Err(SafeTensorError::InvalidOffset(entry.0.clone())); }
+        let size = size_of(&entry.1)?;
+        if e - s != size { return Err(SafeTensorError::TensorInvalidInfo); }
+        start = e;
+    }
+    Ok(start)
+}
+
+/// A key that orders tensors by their offsets, and then by name.
+fn place_key(name: &Vec<u8>, info: &TensorInfo) -> Vec<u8>
+    ensures { result ≡ specs.place_key name.now info.now }
+{
+    let mut key = Vec::new();
+    key.extend_from_slice(&(info.data_offsets.0 as u64).to_be_bytes());
+    key.extend_from_slice(&(info.data_offsets.1 as u64).to_be_bytes());
+    key.extend_from_slice(name);
+    key
+}
+
+/// A map's entries, in the order of their keys.
+fn entries<K: Ord + Drop, V: Drop>(map: BTreeMap<K, V>) -> Vec<(K, V)>
+    ensures { result ≡ map }
+{
+    map.into_iter().collect()
+}
+
+/// The tensors of a table by name, ordered by their offsets.
+fn by_place(named: BTreeMap<Vec<u8>, TensorInfo>) -> Option<Vec<(String, TensorInfo)>>
+    ensures { result ≡ specs.by_place named }
+{
+    let mut keyed = Vec::new();
+    for entry in entries(named) {
+        let key = place_key(&entry.0, &entry.1);
+        keyed.push((key, entry));
+    }
+    let placed = entries(by_name(keyed));
+    let mut out = Vec::new();
+    for item in placed {
+        let (_, (name, info)) = item;
+        match to_string(name) {
+            Some(text) => out.push((text, info)),
+            None => return None,
+        }
+    }
+    Some(out)
+}
+
+/// The metadata strings, with the last value for each key, in the order of the keys.
+fn strings(pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Option<Vec<(String, String)>>
+    ensures { result ≡ specs.strings pairs }
+{
+    let table = entries(by_name(pairs));
+    let mut out = Vec::new();
+    for item in table {
+        let (key, value) = item;
+        let Some(key) = to_string(key) else { return None; };
+        let Some(value) = to_string(value) else { return None; };
+        out.push((key, value));
+    }
+    Some(out)
+}
+
+
+// ---- Reading a file
+
+/// What a header says: the metadata, if it has any, and the tensors in the order of their offsets.
+#[derive(Clone, Drop)]
+pub struct Metadata {
+    metadata: Option<Vec<(String, String)>>,
+    tensors: Vec<(String, TensorInfo)>,
+}
+
+/// `__metadata__`: `None` inside if it is missing or null, and `None` outside if a string isn't UTF-8.
+fn meta_of(m: &mut Machine) -> Option<Option<Vec<(String, String)>>>
+    ensures { result ≡ specs.meta_of m.old }
+    ensures keeps { m.new.members ≡ m.old.members }
+{
+    if m.meta_seen != 2 { return Some(None); }
+    match strings(core::mem::take(&mut m.meta)) {
+        Some(pairs) => Some(Some(pairs)),
+        None => None,
+    }
+}
+
+/// Reads a header's bytes.
+fn parse(header: &[u8]) -> Result<Metadata, SafeTensorError>
+    ensures { result ≡ specs.parse header.now }
+{
+    if !utf8(header) { return Err(SafeTensorError::InvalidHeader); }
+    let Some(tokens) = tokens_of(header) else { return Err(SafeTensorError::InvalidHeaderDeserialization); };
+    let mut m = run(&tokens);
+    if m.mode != 10 { return Err(SafeTensorError::InvalidHeaderDeserialization); }
+    let Some(metadata) = meta_of(&mut m) else { return Err(SafeTensorError::InvalidHeaderDeserialization); };
+    let Some(tensors) = by_place(by_name(core::mem::take(&mut m.members))) else {
+        return Err(SafeTensorError::InvalidHeaderDeserialization);
+    };
+    Ok(Metadata { metadata, tensors })
+}
+
+/// A tensor of a file, or one to be written: its type, its shape and its bytes.
+#[derive(Clone, Drop)]
+pub struct TensorView<'data> {
+    dtype: Dtype,
+    shape: Vec<usize>,
+    data: &'data [u8],
+}
+
+impl<'data> TensorView<'data> {
+    /// A view, if the bytes are as many as the type and shape need.
+    pub fn new(dtype: Dtype, shape: Vec<usize>, data: &'data [u8]) -> Result<TensorView<'data>, SafeTensorError>
+        ensures {
+            elim result [
+              | Ok v ↦ (v.dtype ≡ dtype) × (v.shape ≡ shape) × (v.data.now ≡ data.now)
+                  × (specs.needs dtype shape ≡ Ok (length data.now))
+              | Err e ↦ specs.view_error dtype shape (length data.now) ≡ Some e
+            ]
+        }
+    {
+        let info = TensorInfo { dtype, shape, data_offsets: (0, data.len()) };
+        match size_of(&info) {
+            Ok(size) => {
+                if size != data.len() { return Err(SafeTensorError::InvalidTensorView); }
+                let TensorInfo { dtype, shape, data_offsets: _ } = info;
+                Ok(TensorView { dtype, shape, data })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn dtype(&self) -> Dtype
+        ensures { result ≡ self.now.dtype }
+    {
+        self.dtype
+    }
+
+    pub fn shape(&self) -> &[usize]
+        ensures { result.now ≡ self.now.shape }
+    {
+        &self.shape
+    }
+
+    pub fn data(&self) -> &'data [u8]
+        ensures { result.now ≡ self.now.data.now }
+    {
+        self.data
+    }
+}
+
+/// Bytes read as a safetensors file. The tensors' bytes are borrowed.
+#[derive(Drop)]
+pub struct SafeTensors<'data> {
+    metadata: Metadata,
+    data: &'data [u8],
+    ghost fits: { specs.walk 0 metadata.tensors ≡ Ok (length data.now) },
+}
+
+/// The view of a tensor that lies inside `data`.
+fn view<'data>(data: &'data [u8], info: &TensorInfo) -> TensorView<'data>
+    requires { info.now.data_offsets.0 ≤ info.now.data_offsets.1 }
+    requires { info.now.data_offsets.1 ≤ length data.now }
+    ensures { specs.Shows data.now info.now result }
+{
+    TensorView {
+        dtype: info.dtype,
+        shape: info.shape.clone(),
+        data: &data[info.data_offsets.0..info.data_offsets.1],
+    }
+}
+
+impl<'data> SafeTensors<'data> {
+    /// The header's length and what it says, if the bytes are a valid file.
+    pub fn read_metadata(buffer: &'data [u8]) -> Result<(usize, Metadata), SafeTensorError>
+        ensures { result ≡ specs.read_metadata buffer.now }
+    {
+        let n = frame(buffer)?;
+        let metadata = parse(&buffer[8..8 + n])?;
+        let end = walk(&metadata.tensors)?;
+        match end.checked_add(8 + n) {
+            Some(total) => {
+                if total != buffer.len() { return Err(SafeTensorError::MetadataIncompleteBuffer); }
+            }
+            None => return Err(SafeTensorError::MetadataIncompleteBuffer),
+        }
+        Ok((n, metadata))
+    }
+
+    /// Reads a file. It never panics, and gives `Ok` exactly for the files of the definition.
+    pub fn deserialize(buffer: &'data [u8]) -> Result<SafeTensors<'data>, SafeTensorError>
+        ensures {
+            elim result [
+              | Ok st ↦ (n : ℕ) × (specs.read_metadata buffer.now ≡ Ok (n, st.metadata))
+                  × (st.data.now ≡ drop (8 + n) buffer.now)
+              | Err e ↦ specs.read_metadata buffer.now ≡ Err e
+            ]
+        }
+    {
+        let n = frame(buffer)?;
+        let metadata = parse(&buffer[8..8 + n])?;
+        let end = walk(&metadata.tensors)?;
+        match end.checked_add(8 + n) {
+            Some(total) => {
+                if total != buffer.len() { return Err(SafeTensorError::MetadataIncompleteBuffer); }
+            }
+            None => return Err(SafeTensorError::MetadataIncompleteBuffer),
+        }
+        let data = &buffer[8 + n..];
+        Ok(SafeTensors { metadata, data })
+    }
+
+    /// Every tensor with its name, in the order of their offsets.
+    pub fn tensors(&self) -> Vec<(String, TensorView<'data>)>
+        ensures { specs.shown result ≡ specs.views self.now.data.now self.now.metadata.tensors }
+    {
+        let mut out = Vec::new();
+        let mut start: usize = 0;
+        for entry in &self.metadata.tensors {
+            out.push((entry.0.clone(), view(self.data, &entry.1)));
+            start = entry.1.data_offsets.1;
+        }
+        out
+    }
+
+    /// The tensor with this name.
+    pub fn tensor(&self, tensor_name: &str) -> Result<TensorView<'data>, SafeTensorError>
+        ensures {
+            elim result [
+              | Ok v ↦ (p : _) × (specs.find tensor_name.now self.now.metadata.tensors ≡ Some p)
+                  × specs.Shows self.now.data.now p.1 v
+              | Err e ↦ (specs.find tensor_name.now self.now.metadata.tensors ≡ None)
+                  × (e ≡ types.TensorNotFound tensor_name.now)
+            ]
+        }
+    {
+        let mut start: usize = 0;
+        for entry in &self.metadata.tensors {
+            if entry.0.as_bytes() == tensor_name.as_bytes() {
+                return Ok(view(self.data, &entry.1));
+            }
+            start = entry.1.data_offsets.1;
+        }
+        Err(SafeTensorError::TensorNotFound(String::from(tensor_name)))
+    }
+
+    /// The names of the tensors, in the order of their offsets.
+    pub fn names(&self) -> Vec<&str>
+        ensures { specs.strs result ≡ specs.firsts self.now.metadata.tensors }
+    {
+        let mut out = Vec::new();
+        for entry in &self.metadata.tensors {
+            out.push(entry.0.as_str());
+        }
+        out
+    }
+
+    /// How many tensors the file has.
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.metadata.tensors }
+    {
+        self.metadata.tensors.len()
+    }
+
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now.metadata.tensors) 0 }
+    {
+        self.metadata.tensors.is_empty()
+    }
+
+    /// What the header says.
+    pub fn metadata(&self) -> &Metadata
+        ensures { result.now ≡ self.now.metadata }
+    {
+        &self.metadata
+    }
+}
+
+impl Metadata {
+    /// The strings of `__metadata__`, in the order of their keys, if the header has them.
+    pub fn metadata(&self) -> &Option<Vec<(String, String)>>
+        ensures { result.now ≡ self.now.metadata }
+    {
+        &self.metadata
+    }
+
+    /// Each tensor's name and information, in the order of their offsets.
+    pub fn tensors(&self) -> &[(String, TensorInfo)]
+        ensures { result.now ≡ self.now.tensors }
+    {
+        &self.tensors
+    }
+}
+
+// ---- Writing a file
+
+/// A copy of bytes.
+fn copy_of(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+/// The decimal spelling of a number, without leading zeros.
+fn spell(n: usize) -> Vec<u8>
+    ensures { result ≡ specs.spell n }
+{
+    let pows: [usize; 20] = [
+        10000000000000000000, 1000000000000000000, 100000000000000000, 10000000000000000,
+        1000000000000000, 100000000000000, 10000000000000, 1000000000000, 100000000000,
+        10000000000, 1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1,
+    ];
+    let mut out = Vec::new();
+    for &p in &pows {
+        let d = (n / p % 10) as u8;
+        if !out.is_empty() || d != 0 || p == 1 {
+            out.push(48 + d);
+        }
+    }
+    out
+}
+
+/// The tokens of a list of numbers, after `[`.
+fn number_tokens(out: &mut Vec<(u8, Vec<u8>)>, numbers: &[usize])
+    ensures { out.new ≡ out.old ++ specs.numbers true numbers.now }
+{
+    let mut first = true;
+    for &d in numbers {
+        if !first { out.push((b',', Vec::new())); }
+        out.push((48, spell(d)));
+        first = false;
+    }
+}
+
+/// The tokens of a tensor's information.
+fn info_tokens(out: &mut Vec<(u8, Vec<u8>)>, info: &TensorInfo)
+    ensures { out.new ≡ out.old ++ specs.info_tokens info.now }
+{
+    out.push((b'{', Vec::new()));
+    out.push((34, copy_of(b"dtype")));
+    out.push((b':', Vec::new()));
+    out.push((34, copy_of(info.dtype.name())));
+    out.push((b',', Vec::new()));
+    out.push((34, copy_of(b"shape")));
+    out.push((b':', Vec::new()));
+    out.push((b'[', Vec::new()));
+    number_tokens(out, &info.shape);
+    out.push((b']', Vec::new()));
+    out.push((b',', Vec::new()));
+    out.push((34, copy_of(b"data_offsets")));
+    out.push((b':', Vec::new()));
+    out.push((b'[', Vec::new()));
+    out.push((48, spell(info.data_offsets.0)));
+    out.push((b',', Vec::new()));
+    out.push((48, spell(info.data_offsets.1)));
+    out.push((b']', Vec::new()));
+    out.push((b'}', Vec::new()));
+}
+
+/// The tokens of `__metadata__`'s strings, after `{`.
+fn pair_tokens(out: &mut Vec<(u8, Vec<u8>)>, pairs: &[(String, String)])
+    ensures { out.new ≡ out.old ++ specs.pair_tokens true pairs.now }
+{
+    let mut first = true;
+    for pair in pairs {
+        if !first { out.push((b',', Vec::new())); }
+        out.push((34, copy_of(pair.0.as_bytes())));
+        out.push((b':', Vec::new()));
+        out.push((34, copy_of(pair.1.as_bytes())));
+        first = false;
+    }
+}
+
+/// The tokens of a header.
+fn header_tokens(metadata: &Option<Vec<(String, String)>>, tensors: &[(String, TensorInfo)]) -> Vec<(u8, Vec<u8>)>
+    ensures { result ≡ specs.header_tokens metadata.now tensors.now }
+{
+    let mut out = Vec::new();
+    out.push((b'{', Vec::new()));
+    let mut first = true;
+    if let Some(pairs) = metadata {
+        out.push((34, copy_of(b"__metadata__")));
+        out.push((b':', Vec::new()));
+        out.push((b'{', Vec::new()));
+        pair_tokens(&mut out, pairs);
+        out.push((b'}', Vec::new()));
+        first = false;
+    }
+    for entry in tensors {
+        if !first { out.push((b',', Vec::new())); }
+        out.push((34, copy_of(entry.0.as_bytes())));
+        out.push((b':', Vec::new()));
+        info_tokens(&mut out, &entry.1);
+        first = false;
+    }
+    out.push((b'}', Vec::new()));
+    out
+}
+
+/// The tensors in the order a file keeps them: by type, the widest first, then by name.
+fn in_file_order<'data>(items: Vec<(String, TensorView<'data>)>) -> Vec<(String, TensorView<'data>)>
+    ensures { result ≡ specs.in_file_order items }
+{
+    let mut named = Vec::new();
+    for item in items {
+        let key = copy_of(item.0.as_bytes());
+        named.push((key, item));
+    }
+    let mut ranked = Vec::new();
+    for e in entries(by_name(named)) {
+        let (_, item) = e;
+        let mut key = Vec::new();
+        key.push(21 - item.1.dtype.rank());
+        key.extend_from_slice(item.0.as_bytes());
+        ranked.push((key, item));
+    }
+    let mut out = Vec::new();
+    for f in entries(by_name(ranked)) {
+        let (_, item) = f;
+        out.push(item);
+    }
+    out
+}
+
+/// `__metadata__`'s strings, in the order of their keys.
+fn sorted_pairs(pairs: Vec<(String, String)>) -> Vec<(String, String)>
+    ensures { result ≡ specs.sorted_pairs pairs }
+{
+    let mut keyed = Vec::new();
+    for pair in pairs {
+        let key = copy_of(pair.0.as_bytes());
+        keyed.push((key, pair));
+    }
+    let mut out = Vec::new();
+    for e in entries(by_name(keyed)) {
+        let (_, pair) = e;
+        out.push(pair);
+    }
+    out
+}
+
+/// Writes tensors and metadata as a safetensors file. Tensors with the same name
+/// are written once, the last one; metadata keys likewise.
+pub fn serialize<'data>(
+    tensors: Vec<(String, TensorView<'data>)>,
+    data_info: Option<Vec<(String, String)>>,
+) -> Result<Vec<u8>, SafeTensorError>
+    ensures { result ≡ specs.serialize tensors data_info }
+{
+    let ordered = in_file_order(tensors);
+    let mut infos: Vec<(String, TensorInfo)> = Vec::new();
+    let mut body: Vec<u8> = Vec::new();
+    let mut offset: usize = 0;
+    for item in ordered {
+        let (name, view) = item;
+        let TensorView { dtype, shape, data: bytes } = view;
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return Err(SafeTensorError::ValidationOverflow);
+        };
+        infos.push((name, TensorInfo { dtype, shape, data_offsets: (offset, end) }));
+        body.extend_from_slice(bytes);
+        offset = end;
+    }
+    walk(&infos)?;
+    let metadata = match data_info {
+        Some(pairs) => Some(sorted_pairs(pairs)),
+        None => None,
+    };
+    let mut header = json_codec::encode(&header_tokens(&metadata, &infos));
+    let pad = (8 - header.len() % 8) % 8;
+    header.extend_from_slice(&b"        "[..pad]);
+    if header.len() > MAX_HEADER_SIZE {
+        return Err(SafeTensorError::HeaderTooLarge);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&body);
+    Ok(out)
+}

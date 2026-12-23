@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, eqb, false, ltb, not, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.safetensors.specs use Bytes, fits, size_of, walk
+from Rattle.safetensors.types use SafeTensorError, TensorInfo
+from std.Path use refl, sym
+
+-- What `fits` passes on, when it gives Ok.
+pub fits-ok : (t : TensorInfo) (r rest : Result ℕ SafeTensorError) (end : ℕ) → fits t r rest ≡ Ok end → rest ≡ Ok end
+fits-ok t (Err e) rest end is = absurd (cc only is)
+fits-ok t (Ok size) rest end is = go (eqb (t.data_offsets.1 - t.data_offsets.0) size) refl
+  where
+    go : (c : Bool) → eqb (t.data_offsets.1 - t.data_offsets.0) size ≡ c → rest ≡ Ok end
+    go true e = grind_qf only (e, is)
+    go false e = absurd (grind_qf only (e, is))
+
+-- A walk that reaches its end never goes back.
+pub walk-ends : (start end : ℕ) (ts : List (Bytes × TensorInfo)) → walk start ts ≡ Ok end → start ≤ end
+walk-ends start end [] is = grind (is)
+walk-ends start end (p ∷ ps) is =
+    go (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) refl
+      (walk-ends p.1.data_offsets.1 end ps)
+  where
+    go : (c : Bool) → (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ c
+        → (walk p.1.data_offsets.1 ps ≡ Ok end → p.1.data_offsets.1 ≤ end) → start ≤ end
+    go true e _ = absurd (grind_qf only (e, is))
+    go false e rec =
+      let later : walk p.1.data_offsets.1 ps ≡ Ok end =
+        fits-ok p.1 (size_of p.1) (walk p.1.data_offsets.1 ps) end (grind_qf only (e, is)) in
+      grind (e, rec later)
+
+-- The first tensor of a walk that reaches `end` lies between `start` and `end`, and the rest walks on from it.
+pub walk-step : (start end : ℕ) (p : Bytes × TensorInfo) (ps : List (Bytes × TensorInfo))
+    → walk start (p ∷ ps) ≡ Ok end
+    → (p.1.data_offsets.0 ≡ start) × (p.1.data_offsets.0 ≤ p.1.data_offsets.1) × (p.1.data_offsets.1 ≤ end)
+      × (walk p.1.data_offsets.1 ps ≡ Ok end)
+walk-step start end p ps is = go (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) refl
+  where
+    go : (c : Bool) → (not (eqb p.1.data_offsets.0 start) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ c
+        → (p.1.data_offsets.0 ≡ start) × (p.1.data_offsets.0 ≤ p.1.data_offsets.1) × (p.1.data_offsets.1 ≤ end)
+          × (walk p.1.data_offsets.1 ps ≡ Ok end)
+    go true e = absurd (grind_qf only (e, is))
+    go false e =
+      let later : walk p.1.data_offsets.1 ps ≡ Ok end =
+        fits-ok p.1 (size_of p.1) (walk p.1.data_offsets.1 ps) end (grind_qf only (e, is)) in
+      (grind (e), grind (e), walk-ends p.1.data_offsets.1 end ps later, later)

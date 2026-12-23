@@ -1,0 +1,86 @@
+// Copyright 2026 The safetensors-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes two tensors as a safetensors file, reads it back, and refuses the file cut short. `end_of` is proved never
+//! to point past the file's data, by a lemma of the library.
+
+#![targets("x86_64-linux")]
+
+use safetensors::{serialize, Dtype, SafeTensorError, SafeTensors, TensorView};
+
+/// Where the named tensor's bytes end in the file's data. The contract says that this is never past the data: the
+/// lemma `walk-inside` gives it for every file that `deserialize` accepts.
+#[total]
+pub fn end_of(st: &SafeTensors, name: &str) -> Option<usize>
+    ensures { (e : ℕ) → result ≡ Some e → e ≤ length st.now.data.now }
+{
+    for entry in st.metadata().tensors() {
+        if entry.0.as_bytes() == name.as_bytes() {
+            return Some(entry.1.data_offsets.1);
+        }
+    }
+    None
+}
+
+#[unconfined]
+fn kind(e: &SafeTensorError) -> &'static str {
+    match e {
+        SafeTensorError::MetadataIncompleteBuffer => "MetadataIncompleteBuffer",
+        SafeTensorError::InvalidHeaderLength => "InvalidHeaderLength",
+        SafeTensorError::HeaderTooSmall => "HeaderTooSmall",
+        _ => "another error",
+    }
+}
+
+#[unconfined]
+fn main() {
+    // 1.0 and 2.0 as little-endian F32, and three bytes.
+    let weight: [u8; 8] = [0, 0, 128, 63, 0, 0, 0, 64];
+    let bias: [u8; 3] = [1, 2, 3];
+    let mut tensors: Vec<(String, TensorView)> = Vec::new();
+    match TensorView::new(Dtype::F32, vec![1, 2], &weight) {
+        Ok(view) => tensors.push((String::from("weight"), view)),
+        Err(_) => println!("weight refused"),
+    }
+    match TensorView::new(Dtype::U8, vec![3], &bias) {
+        Ok(view) => tensors.push((String::from("bias"), view)),
+        Err(_) => println!("bias refused"),
+    }
+    let metadata = vec![(String::from("format"), String::from("pt"))];
+    let file = match serialize(tensors, Some(metadata)) {
+        Ok(file) => file,
+        Err(_) => {
+            println!("not written");
+            return;
+        }
+    };
+    println!("file of {} bytes", file.len());
+    match SafeTensors::deserialize(&file) {
+        Ok(st) => {
+            for name in st.names() {
+                match st.tensor(name) {
+                    Ok(view) => {
+                        let ends = match end_of(&st, name) {
+                            Some(e) => e,
+                            None => 0,
+                        };
+                        println!(
+                            "{}: {} {:?}, {} bytes, ending at {}",
+                            name,
+                            core::str::from_utf8(view.dtype().name()).unwrap(),
+                            view.shape(),
+                            view.data().len(),
+                            ends
+                        );
+                    }
+                    Err(_) => println!("{}: lost", name),
+                }
+            }
+        }
+        Err(e) => println!("refused: {}", kind(&e)),
+    }
+    match SafeTensors::deserialize(&file[..file.len() - 1]) {
+        Ok(_) => println!("accepted?"),
+        Err(e) => println!("one byte short: {}", kind(&e)),
+    }
+}

@@ -1,0 +1,15 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.example.crate.given use end_of-given
+from Rattle.safetensors.specs.Lemmas.Layout use All, Inside
+from RattleGenerated.Prelude use length
+
+-- Every tensor still to look at lies inside the data.
+abbrev pub end_of {𝓁} : end_of-given {𝓁, _}
+end_of = record {
+  loop-entry = λ now. All (Inside 0 (length now.st.now.data.now)) now.entry-iterator;
+}
