@@ -1,0 +1,161 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The writer spells a number in decimal, and the reader reads the same number back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr, ◌⊎◌
+from Rattle.safetensors.specs.Format use Bytes, below64, digits, powers, spell, spelled, usize_of
+from native.Nat use div-div-eq-div-mul, div-add-mod'
+from std.Path use ap, refl, sym, ◌∙◌
+use Rattle.json_number.specs as num
+
+-- What `digits` makes of one more byte.
+abbrev pub more : ℕ → Option ℕ → Option ℕ
+more _ None = None
+more b (Some v) = cond (leb 48 b && leb b 57) (Some (v * 10 + (b - 48))) None
+
+pub digits-snoc : (acc : ℕ) (xs : Bytes) (b : ℕ) → digits acc (xs ++ [ b ]) ≡ more b (digits acc xs)
+digits-snoc acc [] b = grind
+digits-snoc acc (x ∷ xs) b = grind (digits-snoc (acc * 10 + (x - 48)) xs b)
+
+-- Each power is ten times the next, down to 1.
+abbrev pub Decimal : List ℕ → Type 0
+Decimal [] = ⊤
+Decimal (p ∷ []) = p ≡ 1
+Decimal (p ∷ q ∷ rest) = (p ≡ 10 * q) × Decimal (q ∷ rest)
+
+pub decimal-powers : Decimal powers
+decimal-powers = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, refl)))))))))))))))))))
+
+-- After the digits of the powers above `p`, the digits read `n / (10 * p)`; at the end they read `n`.
+pub spelled-reads : (n p : ℕ) (ps : List ℕ) (out : Bytes) → Decimal (p ∷ ps)
+    → digits 0 out ≡ Some (n / (10 * p))
+    → (digits 0 (spelled n out (p ∷ ps)) ≡ Some n) × (0 < length (spelled n out (p ∷ ps)))
+spelled-reads n p [] out one reads =
+    let d : n / 1 % 10 < 10 = grind in
+    let whole : n / 10 * 10 + n % 10 ≡ n = div-add-mod' n 10 in
+    let out' : spelled n out (p ∷ []) ≡ out ++ [ 48 + n / p % 10 ] = grind (one) in
+    (ap (digits 0) out' ∙ digits-snoc 0 out (48 + n / p % 10) ∙ grind (reads, one, d, whole),
+     grind (out', one))
+spelled-reads n p (q ∷ rest) out dec reads =
+    go (not (eqb (length out) 0) || not (eqb (n / p % 10) 0) || eqb p 1) refl (spelled-reads n q rest)
+  where
+    go : (c : Bool) → (not (eqb (length out) 0) || not (eqb (n / p % 10) 0) || eqb p 1) ≡ c
+        → ((o : Bytes) → Decimal (q ∷ rest) → digits 0 o ≡ Some (n / (10 * q))
+            → (digits 0 (spelled n o (q ∷ rest)) ≡ Some n) × (0 < length (spelled n o (q ∷ rest))))
+        → (digits 0 (spelled n out (p ∷ q ∷ rest)) ≡ Some n) × (0 < length (spelled n out (p ∷ q ∷ rest)))
+    go true e rec =
+      let split : n / p / 10 ≡ n / (p * 10) = div-div-eq-div-mul n p 10 in
+      let whole : n / p / 10 * 10 + n / p % 10 ≡ n / p = div-add-mod' (n / p) 10 in
+      let next : n / (10 * q) ≡ n / p = ap (λ k. n / k) (sym dec.0) in
+      let reads' : digits 0 (out ++ [ 48 + n / p % 10 ]) ≡ Some (n / (10 * q)) =
+        digits-snoc 0 out (48 + n / p % 10) ∙ grind (reads, split, whole, next) in
+      let step : spelled n out (p ∷ q ∷ rest) ≡ spelled n (out ++ [ 48 + n / p % 10 ]) (q ∷ rest) = grind (e) in
+      rw (step) (rec (out ++ [ 48 + n / p % 10 ]) dec.1 reads')
+    go false e rec =
+      let split : n / p / 10 ≡ n / (p * 10) = div-div-eq-div-mul n p 10 in
+      let whole : n / p / 10 * 10 + n / p % 10 ≡ n / p = div-add-mod' (n / p) 10 in
+      let next : n / (10 * q) ≡ n / p = ap (λ k. n / k) (sym dec.0) in
+      let empty : out ≡ [] = grind (e) in
+      let zero-v : n / (10 * p) ≡ 0 = grind (reads, empty) in
+      let reads' : digits 0 out ≡ Some (n / (10 * q)) = grind (reads, empty, split, whole, next, zero-v, e) in
+      let step : spelled n out (p ∷ q ∷ rest) ≡ spelled n out (q ∷ rest) = grind (e) in
+      rw (step) (rec out dec.1 reads')
+
+-- A number below 2^64 reads back from its spelling.
+pub usize-spell : (n : ℕ) → n < 2 ^ 64 → usize_of (spell n) ≡ Some n
+usize-spell n small =
+    let top : n / (10 * 10000000000000000000) ≡ 0 = grind (small) in
+    let r = spelled-reads n 10000000000000000000
+      [ 1000000000000000000, 100000000000000000, 10000000000000000, 1000000000000000, 100000000000000, 10000000000000, 1000000000000, 100000000000, 10000000000, 1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1 ] [] decimal-powers (ap Some (sym top)) in
+    go (spell n) refl r
+  where
+    go : (s : Bytes) → spell n ≡ s → (digits 0 (spell n) ≡ Some n) × (0 < length (spell n)) → usize_of (spell n) ≡ Some n
+    go [] e r = absurd (grind (e, r.1))
+    go (b ∷ bs) e r =
+      let reads : digits 0 (b ∷ bs) ≡ Some n = sym (ap (digits 0) e) ∙ r.0 in
+      let last : below64 (digits 0 (b ∷ bs)) ≡ Some n = grind (reads, small) in
+      ap usize_of e ∙ last
+
+-- ---- The spelling is a JSON number, in ASCII
+
+abbrev pub alphas : Bytes → Bool
+alphas [] = true
+alphas (b ∷ bs) = num.alphabet b && alphas bs
+
+abbrev pub fold : ℕ → Bytes → ℕ
+fold m [] = m
+fold m (b ∷ bs) = fold (num.next m b) bs
+
+abbrev pub final : ℕ → Bool
+final m = eqb m 2 || eqb m 3 || eqb m 5 || eqb m 8
+
+pub accepts-is : (m : ℕ) (bs : Bytes) → num.accepts m bs ≡ (alphas bs && final (fold m bs))
+accepts-is m [] = grind
+accepts-is m (b ∷ bs) = grind (accepts-is (num.next m b) bs)
+
+pub alphas-snoc : (bs : Bytes) (b : ℕ) → alphas (bs ++ [ b ]) ≡ (alphas bs && num.alphabet b)
+alphas-snoc [] b = grind
+alphas-snoc (c ∷ cs) b = grind (alphas-snoc cs b)
+
+pub fold-snoc : (m : ℕ) (bs : Bytes) (b : ℕ) → fold m (bs ++ [ b ]) ≡ num.next (fold m bs) b
+fold-snoc m [] b = refl
+fold-snoc m (c ∷ cs) b = fold-snoc (num.next m c) cs b
+
+pub decimal-pos : (p : ℕ) (ps : List ℕ) → Decimal (p ∷ ps) → 1 ≤ p
+decimal-pos p [] one = omega (one)
+decimal-pos p (q ∷ rest) dec = omega (dec.0, decimal-pos q rest dec.1)
+
+-- What has been spelled so far: nothing, or a nonzero integer.
+abbrev pub Started : Bytes → Type 0
+Started out = (out ≡ []) ⊎ ((alphas out ≡ true) × (fold 0 out ≡ 3))
+
+pub started-push : (out : Bytes) (d : ℕ) → Started out → d < 10 → ((out ≡ []) → 0 < d)
+    → (alphas (out ++ [ 48 + d ]) ≡ true) × (fold 0 (out ++ [ 48 + d ]) ≡ 3)
+started-push out d (inl empty) small nonzero =
+    let pos = nonzero empty in
+    (ap alphas (ap (λ o. o ++ [ 48 + d ]) empty) ∙ grind (pos, small),
+     ap (fold 0) (ap (λ o. o ++ [ 48 + d ]) empty) ∙ grind (pos, small))
+started-push out d (inr going) small nonzero =
+    (alphas-snoc out (48 + d) ∙ grind (going.0, small),
+     fold-snoc 0 out (48 + d) ∙ grind (going.1, small))
+
+pub spelled-valid : (n p : ℕ) (ps : List ℕ) (out : Bytes) → Decimal (p ∷ ps) → Started out
+    → num.valid (spelled n out (p ∷ ps)) ≡ true
+spelled-valid n p [] out one st =
+    let d : n / p % 10 < 10 = grind in
+    let out' : spelled n out (p ∷ []) ≡ out ++ [ 48 + n / p % 10 ] = grind (one) in
+    let last = go st (n / p % 10) d in
+    ap num.valid out' ∙ accepts-is 0 (out ++ [ 48 + n / p % 10 ]) ∙ last
+  where
+    go : Started out → (k : ℕ) → k < 10 → (alphas (out ++ [ 48 + k ]) && final (fold 0 (out ++ [ 48 + k ]))) ≡ true
+    go (inl empty) k small =
+      let e1 = ap (λ o. alphas (o ++ [ 48 + k ]) && final (fold 0 (o ++ [ 48 + k ]))) empty in
+      e1 ∙ grind (small)
+    go (inr going) k small =
+      let a = alphas-snoc out (48 + k) in
+      let f = fold-snoc 0 out (48 + k) in
+      grind (a, f, going.0, going.1, small)
+spelled-valid n p (q ∷ rest) out dec st =
+    go (not (eqb (length out) 0) || not (eqb (n / p % 10) 0) || eqb p 1) refl (spelled-valid n q rest)
+  where
+    go : (c : Bool) → (not (eqb (length out) 0) || not (eqb (n / p % 10) 0) || eqb p 1) ≡ c
+        → ((o : Bytes) → Decimal (q ∷ rest) → Started o → num.valid (spelled n o (q ∷ rest)) ≡ true)
+        → num.valid (spelled n out (p ∷ q ∷ rest)) ≡ true
+    go true e rec =
+      let big : 10 ≤ p = omega (dec.0, decimal-pos q rest dec.1) in
+      let d : n / p % 10 < 10 = grind in
+      let nz : out ≡ [] → 0 < n / p % 10 = λ empty. grind (e, empty, big) in
+      let step : spelled n out (p ∷ q ∷ rest) ≡ spelled n (out ++ [ 48 + n / p % 10 ]) (q ∷ rest) = grind (e) in
+      ap num.valid step ∙ rec (out ++ [ 48 + n / p % 10 ]) dec.1 (inr (started-push out (n / p % 10) st d nz))
+    go false e rec =
+      let step : spelled n out (p ∷ q ∷ rest) ≡ spelled n out (q ∷ rest) = grind (e) in
+      ap num.valid step ∙ rec out dec.1 st
+
+pub spell-valid : (n : ℕ) → num.valid (spell n) ≡ true
+spell-valid n = spelled-valid n 10000000000000000000
+    [ 1000000000000000000, 100000000000000000, 10000000000000000, 1000000000000000, 100000000000000, 10000000000000, 1000000000000, 100000000000, 10000000000, 1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1 ]
+    [] decimal-powers (inl refl)

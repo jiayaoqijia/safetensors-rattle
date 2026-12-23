@@ -86,6 +86,19 @@ walk-step, walk-ends, walk-later : one step of a walk
 
 `example/proofs/Lib.antt` proves with `walk-inside` that a tensor never ends past the data. Start from it.
 
+For a file that you wrote, `safetensors/lemmas/RoundTrip.antt` says what reading it gives:
+
+```
+round-trip       : Unique xs → Each Plain xs → MetaTexts meta → serialize xs meta ≡ Ok file
+                   → (n md) × read_metadata file ≡ Ok (n, md) × md.metadata ≡ sorted_meta meta
+                     × Perm (views (drop (8 + n) file) md.tensors) (shown xs)
+round-trip-count : … → (n md) × read_metadata file ≡ Ok (n, md) × length md.tensors ≡ length xs
+names-apart      : read_metadata b ≡ Ok (n, md) → Unique md.tensors
+```
+
+`Unique` is "no two names are the same", and `Plain` a UTF-8 name that is not `__metadata__`, with dimensions below
+2^64. `write_checked` in the example uses `round-trip-count` with the contract of `deserialize`.
+
 ## Check your work
 
 - `bazel run //PACKAGE:NAME.dev` lists open goals in seconds to minutes, but gives no verdict. Only `bazel build` with

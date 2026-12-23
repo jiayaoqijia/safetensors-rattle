@@ -1,0 +1,340 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How the reader's keys of places compare: by start, then end, then name.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, and_then, is_eq, list_cmp, nat_cmp
+from native.Nat use
+    div-add-mod, div-add-mod', div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-add-div, mul-add-mod_self_left,
+    mul-le-mul_right, pow-add
+from native.Bits use two-pow-pos
+from native.List use length-append
+from Rattle.safetensors.specs.Format use Bytes, fits, keyed, list_cmp_bytes, place_key, size_of, values, walk
+from Rattle.safetensors.types use InvalidOffset, SafeTensorError, TensorInfo, TensorInvalidInfo
+from Rattle.safetensors.specs.Lemmas.Layout use All, Inside, walk-inside, walk-step
+from Rattle.std.specs.Collections.BTree use Ascends, Each
+from Rattle.safetensors.specs.Lemmas.Order use Split, each-join, each-left, each-map, each-right, each-zip
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from Rattle.safetensors.specs.Lemmas.Laying use walk-nil, walk-ok-cons
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The remainder by a multiple of `m`, then by `m`.
+pub mod-mod-mul : (a m n : ℕ) → 0 < m → a % (m * n) % m ≡ a % m
+mod-mod-mul a m n pos =
+    let q = a / (m * n) in
+    let whole : a ≡ m * (n * q) + a % (m * n) = grind (div-add-mod a (m * n)) in
+    sym (ap (λ x. x % m) whole ∙ mul-add-mod_self_left m (n * q) (a % (m * n)))
+
+pub div-mod-mul : (a m n : ℕ) → 0 < m → a % (m * n) / m % n ≡ a / m % n
+div-mod-mul a m n pos =
+    let q = a / (m * n) in
+    let r = a % (m * n) in
+    let whole : a ≡ m * (n * q) + r = grind (div-add-mod a (m * n)) in
+    let quot : a / m ≡ n * q + r / m = ap (λ x. x / m) whole ∙ mul-add-div pos (n * q) r in
+    sym (ap (λ x. x % n) quot ∙ mul-add-mod_self_left n q (r / m))
+
+pub pow-step : (k : ℕ) → 2 ^ (8 * suc k) ≡ 2 ^ (8 * k) * 256
+pow-step k =
+    let e : 8 * suc k ≡ 8 * k + 8 = omega in
+    ap (λ x. 2 ^ x) e ∙ pow-add 2 (8 * k) 8
+
+-- Only the low bytes count.
+pub be-low : (k a : ℕ) → big_endian k a ≡ big_endian k (a % 2 ^ (8 * k))
+be-low zero a = refl
+be-low (suc k) a =
+    let m = 2 ^ (8 * k) in
+    let pos : 0 < m = two-pow-pos (8 * k) in
+    let top : a % 2 ^ (8 * suc k) ≡ a % (m * 256) = ap (λ x. a % x) (pow-step k) in
+    let head : a % (m * 256) / m % 256 ≡ a / m % 256 = div-mod-mul a m 256 pos in
+    let tail : big_endian k a ≡ big_endian k (a % (m * 256)) =
+      be-low k a ∙ ap (big_endian k) (sym (mod-mod-mul a m 256 pos)) ∙ sym (be-low k (a % (m * 256))) in
+    let both : big_endian (suc k) a ≡ big_endian (suc k) (a % (m * 256)) =
+      λ i. (sym head i) ∷ tail i in
+    both ∙ ap (big_endian (suc k)) (sym top)
+
+-- A number from its quotient and remainder: they compare in that order.
+pub lex : (a b m : ℕ) → 0 < m → and_then (nat_cmp (a / m) (b / m)) (nat_cmp (a % m) (b % m)) ≡ nat_cmp a b
+lex a b m pos =
+    let wa : a ≡ a / m * m + a % m = sym (div-add-mod' a m) in
+    let wb : b ≡ b / m * m + b % m = sym (div-add-mod' b m) in
+    let ra : a % m < m = mod-lt a pos in
+    let rb : b % m < m = mod-lt b pos in
+    go (nat_cmp (a / m) (b / m)) refl wa wb ra rb
+  where
+    go : (r : Ordering) → nat_cmp (a / m) (b / m) ≡ r → a ≡ a / m * m + a % m → b ≡ b / m * m + b % m
+        → a % m < m → b % m < m → and_then r (nat_cmp (a % m) (b % m)) ≡ nat_cmp a b
+    go Less e wa wb ra rb =
+      let lt : a / m + 1 ≤ b / m = grind (e) in
+      let up : (a / m + 1) * m ≤ b / m * m = mul-le-mul_right m lt in
+      let spread : (a / m + 1) * m ≡ a / m * m + m = grind in
+      grind (wa, wb, ra, rb, up, spread)
+    go Equal e wa wb ra rb =
+      let same : a / m ≡ b / m = grind (e) in
+      let prod : a / m * m ≡ b / m * m = ap (λ x. x * m) same in
+      grind (wa, wb, prod)
+    go Greater e wa wb ra rb =
+      let lt : b / m + 1 ≤ a / m = grind (e) in
+      let up : (b / m + 1) * m ≤ a / m * m = mul-le-mul_right m lt in
+      let spread : (b / m + 1) * m ≡ b / m * m + m = grind in
+      grind (wa, wb, ra, rb, up, spread)
+
+-- Big-endian bytes compare as their numbers.
+pub be-cmp : (k a b : ℕ) → a < 2 ^ (8 * k) → b < 2 ^ (8 * k) → list_cmp nat_cmp (big_endian k a) (big_endian k b) ≡ nat_cmp a b
+be-cmp zero a b sa sb = grind (sa, sb)
+be-cmp (suc k) a b sa sb =
+    let m = 2 ^ (8 * k) in
+    let pos : 0 < m = two-pow-pos (8 * k) in
+    let sa' : a < 256 * m = grind (sa, pow-step k) in
+    let sb' : b < 256 * m = grind (sb, pow-step k) in
+    let ha : a / m % 256 ≡ a / m = mod-eq_of_lt ((div-lt_iff_lt-mul pos).1 sa') in
+    let hb : b / m % 256 ≡ b / m = mod-eq_of_lt ((div-lt_iff_lt-mul pos).1 sb') in
+    let ta : list_cmp nat_cmp (big_endian k a) (big_endian k b) ≡ nat_cmp (a % m) (b % m) =
+      ap (λ x. list_cmp nat_cmp x (big_endian k b)) (be-low k a) ∙ ap (λ x. list_cmp nat_cmp (big_endian k (a % m)) x) (be-low k b)
+        ∙ be-cmp k (a % m) (b % m) (mod-lt a pos) (mod-lt b pos) in
+    ap (λ x. and_then (nat_cmp x (b / m % 256)) (list_cmp nat_cmp (big_endian k a) (big_endian k b))) ha
+      ∙ ap (λ x. and_then (nat_cmp (a / m) x) (list_cmp nat_cmp (big_endian k a) (big_endian k b))) hb
+      ∙ ap (λ x. and_then (nat_cmp (a / m) (b / m)) x) ta
+      ∙ lex a b m pos
+
+pub length-be : (k a : ℕ) → length (big_endian k a) ≡ k
+length-be zero a = refl
+length-be (suc k) a = grind (length-be k a)
+
+pub and-then-assoc : (p q r : Ordering) → and_then (and_then p q) r ≡ and_then p (and_then q r)
+and-then-assoc Less q r = refl
+and-then-assoc Equal q r = refl
+and-then-assoc Greater q r = refl
+
+pub cmp-append : (a b x y : List ℕ) → length a ≡ length b
+    → list_cmp nat_cmp (a ++ x) (b ++ y) ≡ and_then (list_cmp nat_cmp a b) (list_cmp nat_cmp x y)
+cmp-append [] [] x y _ = refl
+cmp-append [] (v ∷ vs) x y bad = absurd (grind (bad))
+cmp-append (u ∷ us) [] x y bad = absurd (grind (bad))
+cmp-append (u ∷ us) (v ∷ vs) x y same =
+    ap (and_then (nat_cmp u v)) (cmp-append us vs x y (grind (same)))
+      ∙ sym (and-then-assoc (nat_cmp u v) (list_cmp nat_cmp us vs) (list_cmp nat_cmp x y))
+
+-- Keys of places compare by start, then end, then name.
+pub place-cmp : (n1 n2 : Bytes) (t1 t2 : TensorInfo)
+    → t1.data_offsets.0 < 2 ^ 64 → t1.data_offsets.1 < 2 ^ 64 → t2.data_offsets.0 < 2 ^ 64 → t2.data_offsets.1 < 2 ^ 64
+    → list_cmp_bytes (place_key n1 t1) (place_key n2 t2)
+      ≡ and_then (nat_cmp t1.data_offsets.0 t2.data_offsets.0)
+          (and_then (nat_cmp t1.data_offsets.1 t2.data_offsets.1) (list_cmp nat_cmp n1 n2))
+place-cmp n1 n2 t1 t2 s1 e1 s2 e2 =
+    let A1 = big_endian 8 t1.data_offsets.0 in
+    let A2 = big_endian 8 t2.data_offsets.0 in
+    let B1 = big_endian 8 t1.data_offsets.1 in
+    let B2 = big_endian 8 t2.data_offsets.1 in
+    let la : length A1 ≡ length A2 = length-be 8 t1.data_offsets.0 ∙ sym (length-be 8 t2.data_offsets.0) in
+    let lb : length B1 ≡ length B2 = length-be 8 t1.data_offsets.1 ∙ sym (length-be 8 t2.data_offsets.1) in
+    let lab : length (A1 ++ B1) ≡ length (A2 ++ B2) =
+      length-append A1 B1 ∙ ap2n la lb ∙ sym (length-append A2 B2) in
+    cmp-append (A1 ++ B1) (A2 ++ B2) n1 n2 lab
+      ∙ ap (λ o. and_then o (list_cmp nat_cmp n1 n2)) (cmp-append A1 A2 B1 B2 la)
+      ∙ and-then-assoc (list_cmp nat_cmp A1 A2) (list_cmp nat_cmp B1 B2) (list_cmp nat_cmp n1 n2)
+      ∙ ap (λ o. and_then o (and_then (list_cmp nat_cmp B1 B2) (list_cmp nat_cmp n1 n2)))
+          (be-cmp 8 t1.data_offsets.0 t2.data_offsets.0 s1 s2)
+      ∙ ap (λ o. and_then (nat_cmp t1.data_offsets.0 t2.data_offsets.0) (and_then o (list_cmp nat_cmp n1 n2)))
+          (be-cmp 8 t1.data_offsets.1 t2.data_offsets.1 e1 e2)
+  where
+    ap2n : {a b c d : ℕ} → a ≡ b → c ≡ d → a + c ≡ b + d
+    ap2n p q = λ i. p i + q i
+
+-- ---- The reader's order of places walks as the writer's did
+
+abbrev pub Entry : Type 0
+Entry = Bytes × (Bytes × TensorInfo)
+
+-- An entry's key is the key of its tensor's place, and its offsets fit in a `usize`.
+abbrev pub Tagged : Entry → Type 0
+Tagged en = (en.0 ≡ place_key en.1.0 en.1.1) × (en.1.1.data_offsets.0 < 2 ^ 64) × (en.1.1.data_offsets.1 < 2 ^ 64)
+
+abbrev pub chain : Result ℕ SafeTensorError → List (Bytes × TensorInfo) → Result ℕ SafeTensorError
+chain (Err e) _ = Err e
+chain (Ok m) rest = walk m rest
+
+pub walk-append : (s : ℕ) (a b : List (Bytes × TensorInfo)) → walk s (a ++ b) ≡ chain (walk s a) b
+walk-append s [] b = refl
+walk-append s (p ∷ ps) b = go (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) refl
+    (walk-append p.1.data_offsets.1 ps b)
+  where
+    go : (c : Bool) → (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ c
+        → walk p.1.data_offsets.1 (ps ++ b) ≡ chain (walk p.1.data_offsets.1 ps) b
+        → walk s ((p ∷ ps) ++ b) ≡ chain (walk s (p ∷ ps)) b
+    go true e _ = grind_qf only (e)
+    go false e rec = fits-chain (size_of p.1) rec e
+      where
+        fits-chain : (r : Result ℕ SafeTensorError) → walk p.1.data_offsets.1 (ps ++ b) ≡ chain (walk p.1.data_offsets.1 ps) b
+            → (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) ≡ false
+            → cond (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) (Err (InvalidOffset p.0))
+                (fits p.1 r (walk p.1.data_offsets.1 (ps ++ b)))
+              ≡ chain (cond (not (eqb p.1.data_offsets.0 s) || ltb p.1.data_offsets.1 p.1.data_offsets.0) (Err (InvalidOffset p.0))
+                (fits p.1 r (walk p.1.data_offsets.1 ps))) b
+        fits-chain (Err x) rec e = grind_qf only (e)
+        fits-chain (Ok size) rec e = grind_qf only (e, rec)
+
+pub values-append : {V : Type 0} (a b : List (Bytes × V)) → values (a ++ b) ≡ values a ++ values b
+values-append [] b = refl
+values-append (x ∷ xs) b = ap (λ l. x.1 ∷ l) (values-append xs b)
+
+pub all-values : (P : Bytes × TensorInfo → Type 0) (l : List Entry) → All P (values l) → Each (λ (en : Entry). P en.1) l
+all-values P [] _ = tt
+all-values P (x ∷ xs) all = (all.0, all-values P xs all.1)
+
+-- A tensor that starts where the walk is, and fits, takes the walk to its end.
+pub walk-cons : (s : ℕ) (p : Bytes × TensorInfo) (rest : List (Bytes × TensorInfo)) → p.1.data_offsets.0 ≡ s
+    → p.1.data_offsets.0 ≤ p.1.data_offsets.1 → size_of p.1 ≡ Ok (p.1.data_offsets.1 - p.1.data_offsets.0)
+    → walk s (p ∷ rest) ≡ walk p.1.data_offsets.1 rest
+walk-cons s p rest at ordered size = grind_qf only (at, ordered, size)
+
+pub eqb-refl-n : (k : ℕ) → eqb k k ≡ true
+eqb-refl-n k = grind
+
+pub walk-cons-ok : (s : ℕ) (p : Bytes × TensorInfo) (rest : List (Bytes × TensorInfo)) → p.1.data_offsets.0 ≡ s
+    → p.1.data_offsets.0 ≤ p.1.data_offsets.1 → size_of p.1 ≡ Ok (p.1.data_offsets.1 - p.1.data_offsets.0)
+    → walk s (p ∷ rest) ≡ walk p.1.data_offsets.1 rest
+walk-cons-ok s p rest at ordered size = go (size_of p.1) refl
+  where
+    go : (z : Result ℕ SafeTensorError) → size_of p.1 ≡ z → walk s (p ∷ rest) ≡ walk p.1.data_offsets.1 rest
+    go (Err x) bad = absurd (cc (size, bad))
+    go (Ok n) z =
+      let same : n ≡ p.1.data_offsets.1 - p.1.data_offsets.0 = cc (size, z) in
+      grind_qf only (at, ordered, z, same, eqb-refl-n (p.1.data_offsets.1 - p.1.data_offsets.0), eqb-refl-n s)
+
+-- Sound sizes: the end is past the start, and the type and shape need as many bytes as lie between.
+abbrev pub Good : Entry → Type 0
+Good en = (en.1.1.data_offsets.0 ≤ en.1.1.data_offsets.1)
+    × (size_of en.1.1 ≡ Ok (en.1.1.data_offsets.1 - en.1.1.data_offsets.0))
+
+-- Tensors of no length, all at `e`.
+abbrev pub Empty : ℕ → Entry → Type 0
+Empty e en = (en.1.1.data_offsets.0 ≡ e) × (en.1.1.data_offsets.1 ≡ e) × Good en
+
+pub zeros-walk : (e : ℕ) (l : List Entry) → Each (Empty e) l → walk e (values l) ≡ Ok e
+zeros-walk e [] _ = refl
+zeros-walk e (b ∷ bs) all =
+    walk-cons-ok e b.1 (values bs) all.0.0 all.0.2.0 all.0.2.1
+      ∙ ap (λ s. walk s (values bs)) all.0.1 ∙ zeros-walk e bs all.1
+
+-- An entry that sorts after one starting at `e`, and that ends by `e`, has no length and lies at that one's end.
+pub behind : (e : ℕ) (x b : Entry) → Tagged x → Tagged b → x.1.1.data_offsets.0 ≡ e
+    → x.1.1.data_offsets.0 ≤ x.1.1.data_offsets.1 → b.1.1.data_offsets.0 ≤ b.1.1.data_offsets.1
+    → b.1.1.data_offsets.1 ≤ e → list_cmp nat_cmp x.0 b.0 ≡ Less
+    → (b.1.1.data_offsets.0 ≡ x.1.1.data_offsets.1) × (b.1.1.data_offsets.1 ≡ x.1.1.data_offsets.1)
+behind e x b tx tb at xo bo be less =
+    let keys : list_cmp nat_cmp x.0 b.0 ≡ list_cmp_bytes (place_key x.1.0 x.1.1) (place_key b.1.0 b.1.1) =
+      ap (λ k. list_cmp nat_cmp k b.0) tx.0 ∙ ap (list_cmp nat_cmp (place_key x.1.0 x.1.1)) tb.0 in
+    let c = sym (place-cmp x.1.0 b.1.0 x.1.1 b.1.1 tx.1 tx.2 tb.1 tb.2) ∙ sym keys ∙ less in
+    go (nat_cmp x.1.1.data_offsets.0 b.1.1.data_offsets.0) refl (nat_cmp x.1.1.data_offsets.1 b.1.1.data_offsets.1) refl c
+  where
+    go : (r : Ordering) → nat_cmp x.1.1.data_offsets.0 b.1.1.data_offsets.0 ≡ r
+        → (q : Ordering) → nat_cmp x.1.1.data_offsets.1 b.1.1.data_offsets.1 ≡ q
+        → and_then r (and_then q (list_cmp nat_cmp x.1.0 b.1.0)) ≡ Less
+        → (b.1.1.data_offsets.0 ≡ x.1.1.data_offsets.1) × (b.1.1.data_offsets.1 ≡ x.1.1.data_offsets.1)
+    go Less r _ _ _ = absurd (grind (r, at, bo, be))
+    go Greater _ _ _ bad = absurd (cc (bad))
+    go Equal r Less q _ = absurd (grind (r, q, at, xo, bo, be))
+    go Equal r Greater _ bad = absurd (cc (bad))
+    go Equal r Equal q _ = (grind (r, q, at, xo, bo, be), grind (r, q, at, xo, bo, be))
+
+-- What holds after some of the tensors went into the map by place: the map walks to `e`, the rest walks on from there.
+abbrev pub Placing : ℕ → List Entry → List Entry → Type 0
+Placing w acc rest = (e : ℕ) × (walk 0 (values acc) ≡ Ok e) × (walk e (values rest) ≡ Ok w)
+    × Each (λ (en : Entry). en.1.1.data_offsets.1 ≤ e) acc × Each Tagged acc × Each Good acc × Each Tagged rest
+
+pub split-each : (P : Entry → Type 0) (acc f b : List Entry) → Each P acc → acc ≡ f ++ b → Each P f × Each P b
+split-each P acc f b all e =
+    let moved : Each P (f ++ b) = subst (Each P) e all in
+    (each-left P f b moved, each-right P f b moved)
+
+pub front-walk : (e : ℕ) (f b : List Entry) → walk 0 (values (f ++ b)) ≡ Ok e
+    → Each (λ (en : Entry). en.1.1.data_offsets.0 ≡ e) b → walk 0 (values f) ≡ Ok e
+front-walk e f b whole starts =
+    let joined : chain (walk 0 (values f)) (values b) ≡ Ok e =
+      sym (walk-append 0 (values f) (values b)) ∙ ap (walk 0) (sym (values-append f b)) ∙ whole in
+    go (walk 0 (values f)) refl b starts joined
+  where
+    go : (r : Result ℕ SafeTensorError) → walk 0 (values f) ≡ r → (l : List Entry)
+        → Each (λ (en : Entry). en.1.1.data_offsets.0 ≡ e) l → chain r (values l) ≡ Ok e → walk 0 (values f) ≡ Ok e
+    go (Err x) _ l _ bad = absurd (cc (bad))
+    go (Ok s) r [] _ ok = r ∙ ap Ok (walk-nil s e ok)
+    go (Ok s) r (c ∷ cs) at ok =
+      let first = walk-ok-cons s e c.1 (values cs) ok in
+      r ∙ ap Ok (sym first.0 ∙ at.0)
+
+pub placing-step : (w : ℕ) (acc : List Entry) (x : Entry) (xs : List Entry) (s : Split text_total x.0 x.1 acc)
+    → Placing w acc (x ∷ xs) → Placing w (s.front ++ (x ∷ s.back)) xs
+placing-step w acc x xs s inv =
+    let e = inv.0 in
+    let wx = walk-ok-cons e w x.1 (values xs) inv.2 in
+    let tx : Tagged x = inv.6.0 in
+    let gx : Good x = (wx.1, wx.2) in
+    let ends = split-each (λ (en : Entry). en.1.1.data_offsets.1 ≤ e) acc s.front s.back inv.3 s.whole in
+    let tags = split-each Tagged acc s.front s.back inv.4 s.whole in
+    let goods = split-each Good acc s.front s.back inv.5 s.whole in
+    let B = λ (b : Entry). (list_cmp nat_cmp x.0 b.0 ≡ Less) × (b.1.1.data_offsets.1 ≤ e) × Tagged b × Good b in
+    let facts : Each B s.back =
+      each-map (λ (b : Entry). ((list_cmp nat_cmp x.0 b.0 ≡ Less) × (b.1.1.data_offsets.1 ≤ e)) × (Tagged b × Good b)) B s.back
+        (λ b p. (p.0.0, p.0.1, p.1.0, p.1.1))
+        (each-zip (λ (b : Entry). (list_cmp nat_cmp x.0 b.0 ≡ Less) × (b.1.1.data_offsets.1 ≤ e))
+          (λ (b : Entry). Tagged b × Good b) s.back
+          (each-zip (λ (b : Entry). list_cmp nat_cmp x.0 b.0 ≡ Less) (λ (b : Entry). b.1.1.data_offsets.1 ≤ e) s.back s.below ends.1)
+          (each-zip Tagged Good s.back tags.1 goods.1)) in
+    let e' = x.1.1.data_offsets.1 in
+    let empties : Each (Empty e') s.back =
+      each-map B (Empty e') s.back (λ b f.
+        let at = behind e x b tx f.2 wx.0 wx.1 f.3.0 f.1 f.0 in (at.0, at.1, f.3)) facts in
+    let back-at-e : Each (λ (en : Entry). en.1.1.data_offsets.0 ≡ e) s.back =
+      each-map B (λ (en : Entry). en.1.1.data_offsets.0 ≡ e) s.back (λ b f.
+        let at = behind e x b tx f.2 wx.0 wx.1 f.3.0 f.1 f.0 in omega (at.0, at.1, f.1, wx.0, wx.1)) facts in
+    let front-ok : walk 0 (values s.front) ≡ Ok e =
+      front-walk e s.front s.back (ap (λ l. walk 0 (values l)) (sym s.whole) ∙ inv.1) back-at-e in
+    let walked : walk 0 (values (s.front ++ (x ∷ s.back))) ≡ Ok e' =
+      ap (walk 0) (values-append s.front (x ∷ s.back)) ∙ walk-append 0 (values s.front) (values (x ∷ s.back))
+        ∙ ap (λ r. chain r (values (x ∷ s.back))) front-ok
+        ∙ walk-cons-ok e x.1 (values s.back) wx.0 wx.1 wx.2
+        ∙ zeros-walk e' s.back empties in
+    let E = λ (en : Entry). en.1.1.data_offsets.1 ≤ e' in
+    let ends' : Each E (s.front ++ (x ∷ s.back)) =
+      each-join E s.front (x ∷ s.back)
+        (each-map (λ (en : Entry). en.1.1.data_offsets.1 ≤ e) E s.front (λ en le. omega (le, wx.0, wx.1)) ends.0)
+        (omega, each-map (Empty e') E s.back (λ en z. omega (z.1)) empties) in
+    ( e', walked, wx.3, ends',
+      each-join Tagged s.front (x ∷ s.back) tags.0 (tx, tags.1),
+      each-join Good s.front (x ∷ s.back) goods.0 (gx, goods.1),
+      inv.6.1 )
+
+pub then-eq : (r q : Ordering) → is_eq (and_then r q) ≡ true → is_eq q ≡ true
+then-eq Less q e = absurd (cc (e))
+then-eq Equal q e = e
+then-eq Greater q e = absurd (cc (e))
+
+-- Two places with the same key have the same name.
+pub key-names : (n1 n2 : Bytes) (t1 t2 : TensorInfo)
+    → is_eq (list_cmp nat_cmp (place_key n1 t1) (place_key n2 t2)) ≡ true → is_eq (list_cmp nat_cmp n1 n2) ≡ true
+key-names n1 n2 t1 t2 e =
+    let A1 = big_endian 8 t1.data_offsets.0 in
+    let A2 = big_endian 8 t2.data_offsets.0 in
+    let B1 = big_endian 8 t1.data_offsets.1 in
+    let B2 = big_endian 8 t2.data_offsets.1 in
+    let lab : length (A1 ++ B1) ≡ length (A2 ++ B2) =
+      grind (length-append A1 B1, length-append A2 B2, length-be 8 t1.data_offsets.0, length-be 8 t2.data_offsets.0,
+        length-be 8 t1.data_offsets.1, length-be 8 t2.data_offsets.1) in
+    then-eq (list_cmp nat_cmp (A1 ++ B1) (A2 ++ B2)) (list_cmp nat_cmp n1 n2)
+      (sym (ap is_eq (cmp-append (A1 ++ B1) (A2 ++ B2) n1 n2 lab)) ∙ e)
+
+pub values-keyed : (l : List (Bytes × TensorInfo)) → values (keyed l) ≡ l
+values-keyed [] = refl
+values-keyed (p ∷ ps) = ap (λ r. p ∷ r) (values-keyed ps)
+
+pub tagged-keyed : (l : List (Bytes × TensorInfo))
+    → Each (λ (p : Bytes × TensorInfo). (p.1.data_offsets.0 < 2 ^ 64) × (p.1.data_offsets.1 < 2 ^ 64)) l
+    → Each Tagged (keyed l)
+tagged-keyed [] _ = tt
+tagged-keyed (p ∷ ps) all = ((refl, all.0.0, all.0.1), tagged-keyed ps all.1)

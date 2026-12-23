@@ -48,10 +48,11 @@
 >   in the order that the crate looks for them, without a panic. Each tensor's `data` is the slice between the
 >   offsets that its header names, inside the file, and no two tensors share a byte. `tensors`, `tensor`, `names`,
 >   `len`, `is_empty`, `TensorView` with `dtype`, `shape` and `data`, and the sizes of the 22 types, each say what they
->   give. `serialize` gives the definition's file. The [example](example/src/main.rt) uses a lemma of the library to
->   prove that a tensor never ends past the data.
-> - **Tested and not proved:** that reading a written file gives back its tensors, on every file that the tests write;
->   and that the results are those of the crate 0.8.0, in more than 35,000 cases, most of them valid files broken in one place.
+>   give. `serialize` gives the definition's file, and reading it back gives the same tensors and the metadata sorted
+>   by key, a theorem for tensors with distinct names, none of them `__metadata__`. The [example](example/src/main.rt) uses lemmas of the library to prove that a file it writes
+>   reads back with as many tensors, and that a tensor never ends past the data.
+> - **Tested and not proved:** that the results are those of the crate 0.8.0, in more than 35,000 cases, most of them
+>   valid files broken in one place.
 > - **Missing:** reading and writing files on disk, memory maps, Python's slicing (`sliced_data`), and the
 >   `View` trait: `serialize` takes `TensorView`s. [The list](#what-is-missing).
 > - **Different:** the metadata is a list of pairs in the order of their keys, not a `HashMap`, and the writer writes
@@ -90,7 +91,8 @@ pub fn first_bytes(file: &[u8]) -> usize {
   a header or an error, that a reader of the format can check against its documentation.
 - **A reader** whose result is that function's for every byte string, valid or not.
 - **Tensors that stay inside the file**, with lemmas that say so for other crates to use.
-- **A writer** whose file is the definition's, in the crate's order and padding.
+- **A writer** whose file is the definition's, in the crate's order and padding, and **a theorem** that reading it back
+  gives the same tensors.
 - **The JSON header** read by the proved tokens of [serde_json-rattle](https://github.com/jiayaoqijia/serde_json-rattle).
 
 ## Quickstart
@@ -125,7 +127,7 @@ The first build also checks the proofs of Rattle's standard library, which took 
 this repository take some minutes more. The example prints:
 
 ```
-file of 171 bytes
+file of 171 bytes, 2 tensors read back
 weight: F32 [1, 2], 8 bytes, ending at 8
 bias: U8 [3], 3 bytes, ending at 11
 one byte short: MetadataIncompleteBuffer
@@ -197,6 +199,10 @@ pub fn read_metadata(buffer: &'data [u8]) -> Result<(usize, Metadata), SafeTenso
   name or `TensorNotFound`, `names`, `len` and `is_empty` what they say.
 - `TensorView::new` gives a view exactly when the data's length is what the type and shape need, and the error
   otherwise. `Dtype::bitsize` and the names of the types are those of the crate.
+- **The round trip.** For tensors with distinct names, none called `__metadata__`, that `serialize` writes to a
+  file, `read_metadata` of the file gives the same names, types, shapes and bytes, in the order of their offsets, and
+  the metadata sorted by key: `round-trip` in [`safetensors/lemmas/RoundTrip.antt`](safetensors/lemmas/RoundTrip.antt).
+  Beside it, `names-apart` says that the names of any header that `read_metadata` accepts are distinct.
 - `serialize` gives the definition's file: the tensors by type, the widest first, then by name, each right after the
   one before; the header, padded with spaces to a multiple of 8; and `HeaderTooLarge` or the layout's error when one
   applies.
@@ -231,11 +237,14 @@ Lines of the library, without comments and blank ones:
 |:--|--:|--:|--:|
 | `safetensors` | 811 | 539 | 273 |
 
-The JSON packages from serde_json-rattle are not counted. The work was in giving the reader the same structure as the
+The JSON packages from serde_json-rattle are not counted, nor the lemmas for users in `safetensors/lemmas`, about
+2,000 lines more, most of them the round trip. The work was in giving the reader the same structure as the
 definition: a token machine whose `step` the specification mirrors, a `BTreeMap` for the names whose result the
 specification gives as a fold, and a second one, keyed by the offsets, for the order. With that, most functions proved
 by the tactic alone. The hand proofs are the loops over maps, through a function that collects a map's entries, and
-the lemmas about `walk`, by induction on the tensors.
+the lemmas about `walk`, by induction on the tensors. The round trip took the most: the writer's JSON tokens run
+through the reader's machine, numbers spelled and read back, and the two maps of the reader shown to put the
+written tensors back in place order, each starting where the last ended.
 
 ## Design
 
@@ -311,7 +320,7 @@ help with the language and its proofs, so install them too.
 | [`safetensors/proofs`](safetensors/proofs) | The proofs |
 | [`safetensors/lemmas`](safetensors/lemmas) | The lemmas for users |
 | `json_text`, `json_number`, `json_codec`, `json_shape`, `serde_json` | The JSON packages, from serde_json-rattle |
-| [`example`](example) | A program that writes and reads a file, with a proof that uses a lemma |
+| [`example`](example) | A program that writes and reads a file, with proofs that use the lemmas |
 | [`skills`](skills) | The [skill for AI models](#use-it-with-an-ai-model) |
 | [`tests/oracle`](tests/oracle) | A Rust program that writes test cases with the Rust crate |
 | [`tests/vector_test`](tests/vector_test) | The proved program that replays them |
@@ -359,7 +368,9 @@ Not yet. Rattle builds Rattle programs, and the guarantees hold in a program tha
 ### How do I prove something about the tensors of a file?
 
 Take the lemmas of [`safetensors/lemmas/Layout.antt`](safetensors/lemmas/Layout.antt) with the invariant that a
-`SafeTensors` value holds, as the [example](example/proofs/Lib.antt) does in four lines.
+`SafeTensors` value holds, as the [example](example/proofs/Lib.antt) does in four lines. For a file that you wrote,
+`round-trip` and `round-trip-count` in [`safetensors/lemmas/RoundTrip.antt`](safetensors/lemmas/RoundTrip.antt) say
+what reading it gives, as `write_checked` in the example uses.
 
 ### Do I have to read the proofs?
 

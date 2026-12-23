@@ -4,3 +4,10 @@
 -- Proofs that other crates may import.
 
 pub mod Layout
+pub mod Spelling
+pub mod Reading
+pub mod Json
+pub mod Order
+pub mod Laying
+pub mod Place
+pub mod RoundTrip

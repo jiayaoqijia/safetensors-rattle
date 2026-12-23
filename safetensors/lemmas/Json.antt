@@ -1,0 +1,535 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The writer's header is JSON that the reader takes back: its text is UTF-8, its tokens are legal and form one
+-- value, and decoding the text, with the spaces that pad it, gives the same tokens.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr, ◌⊎◌
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, IsUtf8, encode, encode_all
+from Rattle.core.specs.Lemmas.Text.Str use past_one, test_ascii, test_in, test_out
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.safetensors.specs.Format use
+    Bytes, Tape, Token, comma, dtype_key, header_tokens, info_tokens, is_utf8, meta_tokens, metadata_key, name, numbers,
+    accepted, has, offsets_key, padded, pair_tokens, parse, run, shape_key, spaces, spell, start, sym, tensor_tokens, texts,
+    tokens_of
+from Rattle.safetensors.specs.Lemmas.Spelling use accepts-is, alphas, spell-valid
+from Rattle.safetensors.types use
+    Dtype, TensorInfo, BOOL, F4, F6_E2M3, F6_E3M2, U8, I8, F8_E5M2, F8_E4M3, F8_E8M0, F8_E4M3FNUZ, F8_E5M2FNUZ, I16, U16, F16, BF16, I32, U32, F32, C64, F64, I64, U64
+use Rattle.json_text.specs as text
+use Rattle.json_codec.specs as codec
+use Rattle.json_codec.specs.Laws as laws
+from native.List use length-append
+use Rattle.json_number.specs as num
+use Rattle.json_shape.specs as shape
+from Rattle.serde_json.specs use advance
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym as path_sym, ◌∙◌
+
+abbrev pub lows : Bytes → Bool
+lows [] = true
+lows (b ∷ bs) = ltb b 128 && lows bs
+
+abbrev pub highs : Bytes → Bool
+highs [] = true
+highs (b ∷ bs) = leb 128 b && highs bs
+
+pub ascii-prefix : (bs ys : Bytes) → lows bs ≡ true → is_utf8 (bs ++ ys) ≡ is_utf8 ys
+ascii-prefix [] ys _ = refl
+ascii-prefix (b ∷ bs) ys low =
+    let small : b < 128 = grind (low) in
+    test_ascii b (bs ++ ys) small ∙ ascii-prefix bs ys (grind (low))
+
+pub alphas-lows : (bs : Bytes) → alphas bs ≡ true → lows bs ≡ true
+alphas-lows [] _ = refl
+alphas-lows (b ∷ bs) ok = grind (ok, alphas-lows bs (grind (ok)))
+
+pub lows-utf8 : (bs : Bytes) → lows bs ≡ true → is_utf8 bs ≡ true
+lows-utf8 bs low = path_sym (ap is_utf8 (append-nil bs)) ∙ ascii-prefix bs [] low
+
+pub text-spell-low : (b : ℕ) → b < 128 → lows (text.spell b) ≡ true
+text-spell-low b small = grind (small)
+
+pub text-spell-high : (b : ℕ) → 128 ≤ b → text.spell b ≡ [ b ]
+text-spell-high b big = grind (big)
+
+pub encode-high : (c : ℕ) → 128 ≤ c → highs (encode c) ≡ true
+encode-high c big = grind (big)
+
+pub body-high : (bs ys : Bytes) → highs bs ≡ true → text.body (bs ++ ys) ≡ bs ++ text.body ys
+body-high [] ys _ = refl
+body-high (b ∷ bs) ys high =
+    let big : 128 ≤ b = grind (high) in
+    ap (λ s. s ++ text.body (bs ++ ys)) (text-spell-high b big) ∙ ap (λ r. b ∷ r) (body-high bs ys (grind (high)))
+
+-- A quoted string of UTF-8 is UTF-8.
+pub body-utf8 : (cs : List ℕ) → AreScalars cs → (xs : Bytes) → is_utf8 (text.body (encode_all cs) ++ xs) ≡ is_utf8 xs
+body-utf8 [] _ xs = test_ascii 34 xs omega
+body-utf8 (c ∷ cs) scalars xs = go (ltb c 128) refl (body-utf8 cs scalars.1 xs)
+  where
+    go : (k : Bool) → ltb c 128 ≡ k → is_utf8 (text.body (encode_all cs) ++ xs) ≡ is_utf8 xs
+        → is_utf8 (text.body (encode_all (c ∷ cs)) ++ xs) ≡ is_utf8 xs
+    go true e rec =
+      let small : c < 128 = grind (e) in
+      let one : encode c ≡ [ c ] = encode_ascii small in
+      let shape : text.body (encode_all (c ∷ cs)) ++ xs ≡ text.spell c ++ (text.body (encode_all cs) ++ xs) =
+        ap (λ s. text.body (s ++ encode_all cs) ++ xs) one
+          ∙ append_assoc (text.spell c) (text.body (encode_all cs)) xs in
+      ap is_utf8 shape ∙ ascii-prefix (text.spell c) (text.body (encode_all cs) ++ xs) (text-spell-low c small)
+        ∙ rec
+    go false e rec =
+      let big : 128 ≤ c = grind (e) in
+      let shape : text.body (encode_all (c ∷ cs)) ++ xs ≡ encode c ++ (text.body (encode_all cs) ++ xs) =
+        ap (λ s. s ++ xs) (body-high (encode c) (encode_all cs) (encode-high c big))
+          ∙ append_assoc (encode c) (text.body (encode_all cs)) xs in
+      ap is_utf8 shape ∙ past_one c (text.body (encode_all cs) ++ xs) scalars.0 ∙ rec
+
+pub quote-utf8 : (s xs : Bytes) → is_utf8 s ≡ true → is_utf8 (text.quote s ++ xs) ≡ is_utf8 xs
+quote-utf8 s xs ok =
+    let u : IsUtf8 s = test_out s ok in
+    test_ascii 34 (text.body s ++ xs) omega
+      ∙ ap (λ b. is_utf8 (text.body b ++ xs)) u.2 ∙ body-utf8 u.0 u.1 xs
+
+-- ---- Each token
+
+-- A string of UTF-8, a number in ASCII, or a symbol.
+abbrev pub tok : Token → Bool
+tok t = cond (eqb t.0 34) (is_utf8 t.1)
+    (cond (eqb t.0 48) (lows t.1 && num.valid t.1) (codec.simple t.0 && eqb (length t.1) 0))
+
+abbrev pub toks : Tape → Bool
+toks [] = true
+toks (t ∷ ts) = tok t && toks ts
+
+-- No number follows a number.
+abbrev pub apart : Bool → Tape → Bool
+apart _ [] = true
+apart prev (t ∷ ts) = not (prev && eqb t.0 48) && apart (eqb t.0 48) ts
+
+pub toks-append : (a b : Tape) → toks (a ++ b) ≡ (toks a && toks b)
+toks-append [] b = refl
+toks-append (t ∷ ts) b = grind (toks-append ts b)
+
+pub legal-of : (prev : Bool) (ts : Tape) → toks ts ≡ true → apart prev ts ≡ true → codec.legal prev ts ≡ true
+legal-of prev [] _ _ = refl
+legal-of prev (t ∷ ts) ok far = grind (ok, far, legal-of (eqb t.0 48) ts (grind (ok)) (grind (far)))
+
+pub texts-of : (ts : Tape) → toks ts ≡ true → texts ts ≡ true
+texts-of [] _ = refl
+texts-of (t ∷ ts) ok =
+    let rest = texts-of ts (grind (ok)) in
+    go (eqb t.0 34) refl (eqb t.0 48) refl rest
+  where
+    go : (s : Bool) → eqb t.0 34 ≡ s → (n : Bool) → eqb t.0 48 ≡ n → texts ts ≡ true → texts (t ∷ ts) ≡ true
+    go true s _ _ rest = grind (ok, s, rest)
+    go false s true n rest = grind (ok, s, n, rest, lows-utf8 t.1 (grind (ok, s, n)))
+    go false s false n rest = grind (ok, s, n, rest)
+
+pub symbol-low : (b : ℕ) → codec.simple b ≡ true → lows (b ∷ codec.suffix b) ≡ true
+symbol-low b ok = grind (ok)
+
+pub write-utf8 : (ts : Tape) (xs : Bytes) → toks ts ≡ true → is_utf8 (codec.write ts ++ xs) ≡ is_utf8 xs
+write-utf8 [] xs _ = refl
+write-utf8 (t ∷ ts) xs ok =
+    let rest = write-utf8 ts xs (grind (ok)) in
+    ap is_utf8 (append_assoc (codec.spell t) (codec.write ts) xs)
+      ∙ go (eqb t.0 34) refl (eqb t.0 48) refl ∙ rest
+  where
+    go : (s : Bool) → eqb t.0 34 ≡ s → (n : Bool) → eqb t.0 48 ≡ n
+        → is_utf8 (codec.spell t ++ (codec.write ts ++ xs)) ≡ is_utf8 (codec.write ts ++ xs)
+    go true s _ _ =
+      let sp : codec.spell t ≡ text.quote t.1 = grind (s) in
+      ap (λ b. is_utf8 (b ++ (codec.write ts ++ xs))) sp
+        ∙ quote-utf8 t.1 (codec.write ts ++ xs) (grind (ok, s))
+    go false s true n =
+      let sp : codec.spell t ≡ t.1 = grind (s, n) in
+      ap (λ b. is_utf8 (b ++ (codec.write ts ++ xs))) sp ∙ ascii-prefix t.1 (codec.write ts ++ xs) (grind (ok, s, n))
+    go false s false n =
+      let sp : codec.spell t ≡ t.0 ∷ codec.suffix t.0 = grind (s, n) in
+      ap (λ b. is_utf8 (b ++ (codec.write ts ++ xs))) sp
+        ∙ ascii-prefix (t.0 ∷ codec.suffix t.0) (codec.write ts ++ xs) (symbol-low t.0 (grind (ok, s, n)))
+
+-- ---- The writer's tokens
+
+pub name-utf8 : (d : Dtype) → is_utf8 (name d) ≡ true
+name-utf8 BOOL = refl
+name-utf8 F4 = refl
+name-utf8 F6_E2M3 = refl
+name-utf8 F6_E3M2 = refl
+name-utf8 U8 = refl
+name-utf8 I8 = refl
+name-utf8 F8_E5M2 = refl
+name-utf8 F8_E4M3 = refl
+name-utf8 F8_E8M0 = refl
+name-utf8 F8_E4M3FNUZ = refl
+name-utf8 F8_E5M2FNUZ = refl
+name-utf8 I16 = refl
+name-utf8 U16 = refl
+name-utf8 F16 = refl
+name-utf8 BF16 = refl
+name-utf8 I32 = refl
+name-utf8 U32 = refl
+name-utf8 F32 = refl
+name-utf8 C64 = refl
+name-utf8 F64 = refl
+name-utf8 I64 = refl
+name-utf8 U64 = refl
+
+pub spell-lows : (n : ℕ) → lows (spell n) ≡ true
+spell-lows n =
+    let v = accepts-is 0 (spell n) in
+    alphas-lows (spell n) (grind (v, spell-valid n))
+
+pub number-tok : (n : ℕ) → tok (48, spell n) ≡ true
+number-tok n = grind (spell-lows n, spell-valid n)
+
+pub numbers-toks : (first : Bool) (ds : List ℕ) → toks (numbers first ds) ≡ true
+numbers-toks first [] = refl
+numbers-toks true (d ∷ ds) = grind (number-tok d, numbers-toks false ds)
+numbers-toks false (d ∷ ds) = grind (number-tok d, numbers-toks false ds)
+
+pub info-toks : (t : TensorInfo) → toks (info_tokens t) ≡ true
+info-toks t =
+    let front : Tape = [ sym 123, (34, dtype_key), sym 58, (34, name t.dtype), comma, (34, shape_key), sym 58, sym 91 ] in
+    let back : Tape = [ sym 93, comma, (34, offsets_key), sym 58, sym 91, (48, spell t.data_offsets.0), comma,
+         (48, spell t.data_offsets.1), sym 93, sym 125 ] in
+    let f : toks front ≡ true = grind (name-utf8 t.dtype) in
+    let b : toks back ≡ true = grind (number-tok t.data_offsets.0, number-tok t.data_offsets.1) in
+    toks-append (front ++ numbers true t.shape) back ∙ grind (toks-append front (numbers true t.shape), f, b,
+      numbers-toks true t.shape)
+
+-- The names of the tensors, and the strings of `__metadata__`, are UTF-8.
+abbrev pub Named : {V : Type 0} → List (Bytes × V) → Type 0
+Named [] = ⊤
+Named (p ∷ ps) = (is_utf8 p.0 ≡ true) × Named ps
+
+abbrev pub Texts : List (Bytes × Bytes) → Type 0
+Texts [] = ⊤
+Texts (p ∷ ps) = (is_utf8 p.0 ≡ true) × (is_utf8 p.1 ≡ true) × Texts ps
+
+pub tensors-toks : (first : Bool) (ps : List (Bytes × TensorInfo)) → Named ps → toks (tensor_tokens first ps) ≡ true
+tensors-toks first [] _ = refl
+tensors-toks first (p ∷ ps) named =
+    let rest = tensors-toks false ps named.1 in
+    let info = info-toks p.1 in
+    go first rest info
+  where
+    go : (f : Bool) → toks (tensor_tokens false ps) ≡ true → toks (info_tokens p.1) ≡ true
+        → toks (tensor_tokens f (p ∷ ps)) ≡ true
+    go true rest info = grind (named.0, toks-append (info_tokens p.1) (tensor_tokens false ps), rest, info)
+    go false rest info = grind (named.0, toks-append (info_tokens p.1) (tensor_tokens false ps), rest, info)
+
+pub pairs-toks : (first : Bool) (ps : List (Bytes × Bytes)) → Texts ps → toks (pair_tokens first ps) ≡ true
+pairs-toks first [] _ = refl
+pairs-toks true (p ∷ ps) ok = grind (ok.0, ok.1, pairs-toks false ps ok.2)
+pairs-toks false (p ∷ ps) ok = grind (ok.0, ok.1, pairs-toks false ps ok.2)
+
+abbrev pub MetaTexts : Option (List (Bytes × Bytes)) → Type 0
+MetaTexts None = ⊤
+MetaTexts (Some ps) = Texts ps
+
+pub header-toks : (meta : Option (List (Bytes × Bytes))) (ts : List (Bytes × TensorInfo)) → MetaTexts meta → Named ts
+    → toks (header_tokens meta ts) ≡ true
+header-toks None ts _ named =
+    grind (toks-append (tensor_tokens true ts) [ sym 125 ], tensors-toks true ts named)
+header-toks (Some ps) ts ok named =
+    let m = toks-append (pair_tokens true ps) [ sym 125 ] in
+    let whole = toks-append (meta_tokens (Some ps)) (tensor_tokens false ts ++ [ sym 125 ]) in
+    let tt = toks-append (tensor_tokens false ts) [ sym 125 ] in
+    grind (m, whole, tt, pairs-toks true ps ok, tensors-toks false ts named,
+      toks-append ([ sym 123 ] ++ meta_tokens (Some ps)) (tensor_tokens false ts),
+      toks-append (([ sym 123 ] ++ meta_tokens (Some ps)) ++ tensor_tokens false ts) [ sym 125 ],
+      toks-append [ sym 123 ] (meta_tokens (Some ps)),
+      toks-append ([ (34, metadata_key), sym 58, sym 123 ] ++ pair_tokens true ps) [ sym 125 ],
+      toks-append [ (34, metadata_key), sym 58, sym 123 ] (pair_tokens true ps))
+
+-- ---- No number follows a number
+
+abbrev pub ends : Bool → Tape → Bool
+ends p [] = p
+ends p (t ∷ ts) = ends (eqb t.0 48) ts
+
+pub apart-append : (p : Bool) (a b : Tape) → apart p (a ++ b) ≡ (apart p a && apart (ends p a) b)
+apart-append p [] b = grind
+apart-append p (t ∷ ts) b = grind (apart-append (eqb t.0 48) ts b)
+
+pub ends-append : (p : Bool) (a b : Tape) → ends p (a ++ b) ≡ ends (ends p a) b
+ends-append p [] b = refl
+ends-append p (t ∷ ts) b = ends-append (eqb t.0 48) ts b
+
+pub numbers-apart-later : (p : Bool) (ds : List ℕ) → apart p (numbers false ds) ≡ true
+numbers-apart-later p [] = refl
+numbers-apart-later p (d ∷ ds) = grind (numbers-apart-later true ds)
+
+pub numbers-apart : (ds : List ℕ) → apart false (numbers true ds) ≡ true
+numbers-apart [] = refl
+numbers-apart (d ∷ ds) = grind (numbers-apart-later true ds)
+
+-- A run of tokens that ends in a symbol: what follows it is never next to a number.
+abbrev pub Closed : Tape → Type 0
+Closed x = (p : Bool) → (apart p x ≡ true) × (ends p x ≡ false)
+
+pub info-closed : (t : TensorInfo) → Closed (info_tokens t)
+info-closed t p =
+    let front : Tape = [ sym 123, (34, dtype_key), sym 58, (34, name t.dtype), comma, (34, shape_key), sym 58, sym 91 ] in
+    let back : Tape = [ sym 93, comma, (34, offsets_key), sym 58, sym 91, (48, spell t.data_offsets.0), comma,
+         (48, spell t.data_offsets.1), sym 93, sym 125 ] in
+    let e = ends false (numbers true t.shape) in
+    let a1 = apart-append p (front ++ numbers true t.shape) back in
+    let a2 = apart-append p front (numbers true t.shape) in
+    let ok-back : apart e back ≡ true = grind in
+    let end-back : ends e back ≡ false = grind in
+    let end1 : ends p (front ++ numbers true t.shape) ≡ e = ends-append p front (numbers true t.shape) ∙ refl in
+    (a1 ∙ grind (a2, numbers-apart t.shape, ok-back, end1),
+     ends-append p (front ++ numbers true t.shape) back ∙ ap (λ q. ends q back) end1 ∙ end-back)
+
+-- After `false`: no number next to a number, and no number at the end.
+abbrev pub Fine : Tape → Type 0
+Fine x = (apart false x ≡ true) × (ends false x ≡ false)
+
+pub fine-append : (a b : Tape) → Fine a → Fine b → Fine (a ++ b)
+fine-append a b fa fb =
+    (apart-append false a b ∙ ap (λ q. apart false a && apart q b) fa.1 ∙ grind (fa.0, fb.0),
+     ends-append false a b ∙ ap (λ q. ends q b) fa.1 ∙ fb.1)
+
+pub tensors-fine : (first : Bool) (ps : List (Bytes × TensorInfo)) → Fine (tensor_tokens first ps)
+tensors-fine first [] = (refl, refl)
+tensors-fine first (p ∷ ps) =
+    let info = info-closed p.1 false in
+    let head : Fine (cond first [] [ comma ] ++ [ (34, p.0), sym 58 ]) = go first in
+    let C : Tape = cond first [] [ comma ] ++ [ (34, p.0), sym 58 ] in
+    fine-append (C ++ info_tokens p.1) (tensor_tokens false ps) (fine-append C (info_tokens p.1) head info)
+      (tensors-fine false ps)
+  where
+    go : (f : Bool) → Fine (cond f [] [ comma ] ++ [ (34, p.0), sym 58 ])
+    go true = (refl, refl)
+    go false = (refl, refl)
+
+pub pairs-fine : (first : Bool) (ps : List (Bytes × Bytes)) → Fine (pair_tokens first ps)
+pairs-fine first [] = (refl, refl)
+pairs-fine first (p ∷ ps) =
+    let head : Fine (cond first [] [ comma ] ++ [ (34, p.0), sym 58, (34, p.1) ]) = go first in
+    fine-append (cond first [] [ comma ] ++ [ (34, p.0), sym 58, (34, p.1) ]) (pair_tokens false ps) head
+      (pairs-fine false ps)
+  where
+    go : (f : Bool) → Fine (cond f [] [ comma ] ++ [ (34, p.0), sym 58, (34, p.1) ])
+    go true = (refl, refl)
+    go false = (refl, refl)
+
+pub meta-fine : (meta : Option (List (Bytes × Bytes))) → Fine (meta_tokens meta)
+meta-fine None = (refl, refl)
+meta-fine (Some ps) =
+    fine-append ([ (34, metadata_key), sym 58, sym 123 ] ++ pair_tokens true ps) [ sym 125 ]
+      (fine-append [ (34, metadata_key), sym 58, sym 123 ] (pair_tokens true ps) (refl, refl) (pairs-fine true ps))
+      (refl, refl)
+
+pub header-legal : (meta : Option (List (Bytes × Bytes))) (ts : List (Bytes × TensorInfo)) → MetaTexts meta → Named ts
+    → codec.legal false (header_tokens meta ts) ≡ true
+header-legal meta ts ok named =
+    let M : Tape = [ sym 123 ] ++ meta_tokens meta in
+    let T : Tape = tensor_tokens (not (has meta)) ts in
+    let f = fine-append (M ++ T) [ sym 125 ]
+      (fine-append M T (fine-append [ sym 123 ] (meta_tokens meta) (refl, refl) (meta-fine meta))
+        (tensors-fine (not (has meta)) ts)) (refl, refl) in
+    legal-of false (header_tokens meta ts) (header-toks meta ts ok named) f.0
+
+-- ---- One JSON value
+
+-- The state and stack of `json_shape.syntax` after some tokens.
+abbrev pub sgo : ℕ → List ℕ → Tape → ℕ × List ℕ
+sgo s st [] = (s, st)
+sgo s st (t ∷ ts) = sgo (advance s (shape.terminal t.0) st).0 (advance s (shape.terminal t.0) st).1 ts
+
+pub shape-run : (s : ℕ) (st : List ℕ) (ts : Tape)
+    → shape.run s st ts ≡ (eqb (sgo s st ts).0 1 && eqb (length (sgo s st ts).1) 0)
+shape-run s st [] = refl
+shape-run s st (t ∷ ts) = shape-run (advance s (shape.terminal t.0) st).0 (advance s (shape.terminal t.0) st).1 ts
+
+pub sgo-append : (s : ℕ) (st : List ℕ) (a b : Tape) → sgo s st (a ++ b) ≡ sgo (sgo s st a).0 (sgo s st a).1 b
+sgo-append s st [] b = refl
+sgo-append s st (t ∷ ts) b = sgo-append (advance s (shape.terminal t.0) st).0 (advance s (shape.terminal t.0) st).1 ts b
+
+abbrev pub Either : ℕ → ℕ → List ℕ → ℕ × List ℕ → Type 0
+Either a b st r = (r ≡ (a, st)) ⊎ (r ≡ (b, st))
+
+pub nums-later-syn : (ds : List ℕ) → sgo 4 [ 1, 9, 9 ] (numbers false ds) ≡ (4, [ 1, 9, 9 ])
+nums-later-syn [] = refl
+nums-later-syn (d ∷ ds) = nums-later-syn ds
+
+pub nums-syn : (ds : List ℕ) → Either 2 4 [ 1, 9, 9 ] (sgo 2 [ 1, 9, 9 ] (numbers true ds))
+nums-syn [] = inl refl
+nums-syn (d ∷ ds) = inr (nums-later-syn ds)
+
+-- A tensor's object, after a colon: one value.
+pub info-syn : (t : TensorInfo) → sgo 8 [ 1 ] (info_tokens t) ≡ (9, [ 1 ])
+info-syn t =
+    let front : Tape = [ sym 123, (34, dtype_key), sym 58, (34, name t.dtype), comma, (34, shape_key), sym 58, sym 91 ] in
+    let back : Tape = [ sym 93, comma, (34, offsets_key), sym 58, sym 91, (48, spell t.data_offsets.0), comma,
+         (48, spell t.data_offsets.1), sym 93, sym 125 ] in
+    sgo-append 8 [ 1 ] (front ++ numbers true t.shape) back
+      ∙ ap (λ r. sgo r.0 r.1 back) (sgo-append 8 [ 1 ] front (numbers true t.shape))
+      ∙ go (sgo 2 [ 1, 9, 9 ] (numbers true t.shape)) (nums-syn t.shape)
+  where
+    go : (r : ℕ × List ℕ) → Either 2 4 [ 1, 9, 9 ] r → sgo r.0 r.1 [ sym 93, comma, (34, offsets_key), sym 58, sym 91,
+         (48, spell t.data_offsets.0), comma, (48, spell t.data_offsets.1), sym 93, sym 125 ] ≡ (9, [ 1 ])
+    go r (inl e) = ap (λ x. sgo x.0 x.1 [ sym 93, comma, (34, offsets_key), sym 58, sym 91,
+         (48, spell t.data_offsets.0), comma, (48, spell t.data_offsets.1), sym 93, sym 125 ]) e
+    go r (inr e) = ap (λ x. sgo x.0 x.1 [ sym 93, comma, (34, offsets_key), sym 58, sym 91,
+         (48, spell t.data_offsets.0), comma, (48, spell t.data_offsets.1), sym 93, sym 125 ]) e
+
+pub tensors-later-syn : (ps : List (Bytes × TensorInfo)) → sgo 9 [ 1 ] (tensor_tokens false ps) ≡ (9, [ 1 ])
+tensors-later-syn [] = refl
+tensors-later-syn (p ∷ ps) =
+    let C : Tape = [ comma ] ++ [ (34, p.0), sym 58 ] in
+    sgo-append 9 [ 1 ] (C ++ info_tokens p.1) (tensor_tokens false ps)
+      ∙ ap (λ r. sgo r.0 r.1 (tensor_tokens false ps)) (sgo-append 9 [ 1 ] C (info_tokens p.1) ∙ info-syn p.1)
+      ∙ tensors-later-syn ps
+
+pub tensors-syn : (ps : List (Bytes × TensorInfo)) → Either 5 9 [ 1 ] (sgo 5 [ 1 ] (tensor_tokens true ps))
+tensors-syn [] = inl refl
+tensors-syn (p ∷ ps) =
+    let C : Tape = [] ++ [ (34, p.0), sym 58 ] in
+    inr (sgo-append 5 [ 1 ] (C ++ info_tokens p.1) (tensor_tokens false ps)
+      ∙ ap (λ r. sgo r.0 r.1 (tensor_tokens false ps)) (sgo-append 5 [ 1 ] C (info_tokens p.1) ∙ info-syn p.1)
+      ∙ tensors-later-syn ps)
+
+pub pairs-later-syn : (ps : List (Bytes × Bytes)) → sgo 9 [ 1, 9 ] (pair_tokens false ps) ≡ (9, [ 1, 9 ])
+pairs-later-syn [] = refl
+pairs-later-syn (p ∷ ps) =
+    sgo-append 9 [ 1, 9 ] ([ comma ] ++ [ (34, p.0), sym 58, (34, p.1) ]) (pair_tokens false ps) ∙ pairs-later-syn ps
+
+pub pairs-syn : (ps : List (Bytes × Bytes)) → Either 5 9 [ 1, 9 ] (sgo 5 [ 1, 9 ] (pair_tokens true ps))
+pairs-syn [] = inl refl
+pairs-syn (p ∷ ps) =
+    inr (sgo-append 5 [ 1, 9 ] ([] ++ [ (34, p.0), sym 58, (34, p.1) ]) (pair_tokens false ps) ∙ pairs-later-syn ps)
+
+pub closing : (r : ℕ × List ℕ) (a b : ℕ) (st : List ℕ) → Either a b st r → (x : Tape)
+    → sgo r.0 r.1 x ≡ sgo a st x ⊎ sgo r.0 r.1 x ≡ sgo b st x
+closing r a b st (inl e) x = inl (ap (λ y. sgo y.0 y.1 x) e)
+closing r a b st (inr e) x = inr (ap (λ y. sgo y.0 y.1 x) e)
+
+pub meta-some-syn : (ps : List (Bytes × Bytes)) → sgo 5 [ 1 ] (meta_tokens (Some ps)) ≡ (9, [ 1 ])
+meta-some-syn ps =
+    let M : Tape = [ (34, metadata_key), sym 58, sym 123 ] in
+    let mid = sgo 5 [ 1, 9 ] (pair_tokens true ps) in
+    let step : sgo 5 [ 1 ] (meta_tokens (Some ps)) ≡ sgo mid.0 mid.1 [ sym 125 ] =
+      sgo-append 5 [ 1 ] (M ++ pair_tokens true ps) [ sym 125 ]
+        ∙ ap (λ r. sgo r.0 r.1 [ sym 125 ]) (sgo-append 5 [ 1 ] M (pair_tokens true ps)) in
+    step ∙ go mid (pairs-syn ps)
+  where
+    go : (r : ℕ × List ℕ) → Either 5 9 [ 1, 9 ] r → sgo r.0 r.1 [ sym 125 ] ≡ (9, [ 1 ])
+    go r (inl e) = ap (λ y. sgo y.0 y.1 [ sym 125 ]) e
+    go r (inr e) = ap (λ y. sgo y.0 y.1 [ sym 125 ]) e
+
+pub meta-syn : (meta : Option (List (Bytes × Bytes))) → Either 5 9 [ 1 ] (sgo 5 [ 1 ] (meta_tokens meta))
+meta-syn None = inl refl
+meta-syn (Some ps) = inr (meta-some-syn ps)
+
+pub header-syntax : (meta : Option (List (Bytes × Bytes))) (ts : List (Bytes × TensorInfo))
+    → shape.syntax (header_tokens meta ts) ≡ true
+header-syntax meta ts =
+    let M : Tape = [ sym 123 ] ++ meta_tokens meta in
+    let T : Tape = tensor_tokens (not (has meta)) ts in
+    let mid = sgo 5 [ 1 ] (meta_tokens meta) in
+    let after-meta : sgo 0 [] M ≡ mid = sgo-append 0 [] [ sym 123 ] (meta_tokens meta) in
+    let after-tensors : Either 5 9 [ 1 ] (sgo 0 [] (M ++ T)) =
+      sub (sgo-append 0 [] M T ∙ ap (λ r. sgo r.0 r.1 T) after-meta) (go-meta meta (meta-syn meta)) in
+    shape-run 0 [] (header_tokens meta ts)
+      ∙ ap (λ r. eqb r.0 1 && eqb (length r.1) 0) (sgo-append 0 [] (M ++ T) [ sym 125 ])
+      ∙ last (sgo 0 [] (M ++ T)) after-tensors
+  where
+    sub : {x y : ℕ × List ℕ} → x ≡ y → Either 5 9 [ 1 ] y → Either 5 9 [ 1 ] x
+    sub e (inl f) = inl (e ∙ f)
+    sub e (inr f) = inr (e ∙ f)
+    go-meta : (m : Option (List (Bytes × Bytes))) → Either 5 9 [ 1 ] (sgo 5 [ 1 ] (meta_tokens m))
+        → Either 5 9 [ 1 ] (sgo (sgo 5 [ 1 ] (meta_tokens m)).0 (sgo 5 [ 1 ] (meta_tokens m)).1 (tensor_tokens (not (has m)) ts))
+    go-meta None (inl e) = sub (ap (λ y. sgo y.0 y.1 (tensor_tokens true ts)) e) (tensors-syn ts)
+    go-meta None (inr e) = let bad : 5 ≡ 9 = ap (λ y. y.0) e in absurd (omega (bad))
+    go-meta (Some ps) (inl e) =
+      let bad : 5 ≡ 9 = ap (λ y. y.0) (path_sym e ∙ meta-some-syn ps) in absurd (omega (bad))
+    go-meta (Some ps) (inr e) = inr (ap (λ y. sgo y.0 y.1 (tensor_tokens false ts)) e ∙ tensors-later-syn ts)
+    last : (r : ℕ × List ℕ) → Either 5 9 [ 1 ] r → (eqb (sgo r.0 r.1 [ sym 125 ]).0 1 && eqb (length (sgo r.0 r.1 [ sym 125 ]).1) 0) ≡ true
+    last r (inl e) = ap (λ y. eqb (sgo y.0 y.1 [ sym 125 ]).0 1 && eqb (length (sgo y.0 y.1 [ sym 125 ]).1) 0) e
+    last r (inr e) = ap (λ y. eqb (sgo y.0 y.1 [ sym 125 ]).0 1 && eqb (length (sgo y.0 y.1 [ sym 125 ]).1) 0) e
+
+-- ---- Decoding the padded text
+
+abbrev pub blanks : Bytes → Bool
+blanks [] = true
+blanks (b ∷ bs) = eqb b 32 && blanks bs
+
+pub take-blanks : (k : ℕ) (bs : Bytes) → blanks bs ≡ true → blanks (take k bs) ≡ true
+take-blanks zero bs _ = refl
+take-blanks (suc k) [] _ = refl
+take-blanks (suc k) (b ∷ bs) ok = grind (ok, take-blanks k bs (grind (ok)))
+
+pub blanks-lows : (bs : Bytes) → blanks bs ≡ true → lows bs ≡ true
+blanks-lows [] _ = refl
+blanks-lows (b ∷ bs) ok = grind (ok, blanks-lows bs (grind (ok)))
+
+pub collect-blanks : (fuel : Bytes) (out : Tape) (sp : Bytes) → blanks sp ≡ true → length sp ≤ length fuel
+    → codec.collect fuel out sp ≡ Some out
+collect-blanks [] out [] _ _ = refl
+collect-blanks (f ∷ fs) out [] _ _ = refl
+collect-blanks [] out (b ∷ bs) _ fits = absurd (omega (fits))
+collect-blanks (f ∷ fs) out (b ∷ bs) ok fits =
+    let is : b ≡ 32 = grind (ok) in
+    let rest = collect-blanks fs out bs (grind (ok)) (omega (fits)) in
+    let step : codec.collect (f ∷ fs) out (32 ∷ bs) ≡ codec.collect fs out bs = grind in
+    ap (λ c. codec.collect (f ∷ fs) out (c ∷ bs)) is ∙ step ∙ rest
+
+pub boundary-front : (xs ys : Bytes) → 0 < length xs → num.boundary (xs ++ ys) ≡ num.boundary xs
+boundary-front [] ys bad = absurd (omega (bad))
+boundary-front (x ∷ xs) ys _ = refl
+
+pub boundary-pad : (ts : Tape) (sp : Bytes) → codec.legal true ts ≡ true → blanks sp ≡ true
+    → num.boundary (codec.write ts ++ sp) ≡ true
+boundary-pad [] [] _ _ = refl
+boundary-pad [] (b ∷ bs) _ ok = grind (ok)
+boundary-pad (u ∷ us) sp ok _ =
+    let long : 0 < length (codec.write (u ∷ us)) = grind (laws.progress true u us ok, length-append (codec.spell u) (codec.write us)) in
+    boundary-front (codec.write (u ∷ us)) sp long ∙ laws.boundary (u ∷ us) ok
+
+pub head-pad : (prev : Bool) (t : Token) (ts : Tape) (sp : Bytes) → codec.legal prev (t ∷ ts) ≡ true → blanks sp ≡ true
+    → codec.next (codec.write (t ∷ ts) ++ sp) ≡ Some (t.0, t.1, codec.write ts ++ sp)
+head-pad prev t ts sp ok blank =
+    let X = codec.write ts ++ sp in
+    ap codec.next (append_assoc (codec.spell t) (codec.write ts) sp)
+      ∙ grind (ok, laws.number t.1 X, boundary-pad ts sp, blank, laws.string t.1 X, laws.symbol t.0 X)
+
+pub recover-pad : (prev : Bool) (ts out : Tape) (fuel sp : Bytes) → codec.legal prev ts ≡ true → blanks sp ≡ true
+    → length ts + length sp ≤ length fuel → codec.collect fuel out (codec.write ts ++ sp) ≡ Some (out ++ ts)
+recover-pad prev [] out fuel sp _ blank fits = collect-blanks fuel out sp blank (omega (fits)) ∙ path_sym (ap Some (append-nil out))
+recover-pad prev (t ∷ ts) out [] sp _ _ fits = absurd (omega (fits))
+recover-pad prev (t ∷ ts) out (f ∷ fs) sp ok blank fits =
+    let tail : codec.legal (eqb t.0 48) ts ≡ true = grind (ok) in
+    let ih = recover-pad (eqb t.0 48) ts (out ++ [ t ]) fs sp tail blank (omega (fits)) in
+    let long : 0 < length (codec.write (t ∷ ts) ++ sp) =
+      grind (laws.progress prev t ts ok, length-append (codec.spell t) (codec.write ts),
+        length-append (codec.write (t ∷ ts)) sp) in
+    grind (head-pad prev t ts sp ok blank, long, ok, append_assoc, ih)
+
+pub decode-pad : (ts : Tape) (sp : Bytes) → codec.legal false ts ≡ true → blanks sp ≡ true
+    → codec.decode (codec.write ts ++ sp) ≡ Some ts
+decode-pad ts sp ok blank =
+    let fits : length ts + length sp ≤ length (codec.write ts ++ sp) =
+      grind (laws.enough false ts ok, length-append (codec.write ts) sp) in
+    recover-pad false ts [] (codec.write ts ++ sp) sp ok blank fits
+
+-- The reader parses the writer's padded header as the machine reads its tokens.
+pub header-parse : (meta : Option (List (Bytes × Bytes))) (ts : List (Bytes × TensorInfo)) → MetaTexts meta → Named ts
+    → parse (padded (codec.write (header_tokens meta ts))) ≡ accepted (run start (header_tokens meta ts))
+header-parse meta ts ok named =
+    let H = header_tokens meta ts in
+    let sp = take ((8 - length (codec.write H) % 8) % 8) spaces in
+    let blank : blanks sp ≡ true = take-blanks ((8 - length (codec.write H) % 8) % 8) spaces refl in
+    let all = header-toks meta ts ok named in
+    let utf8 : is_utf8 (codec.write H ++ sp) ≡ true =
+      write-utf8 H sp all ∙ lows-utf8 sp (blanks-lows sp blank) in
+    let back : codec.decode (codec.write H ++ sp) ≡ Some H = decode-pad H sp (header-legal meta ts ok named) blank in
+    let checks : (codec.legal false H && shape.syntax H && texts H) ≡ true =
+      grind (header-legal meta ts ok named, header-syntax meta ts, texts-of H all) in
+    let toks-is : tokens_of (codec.write H ++ sp) ≡ Some H = grind (back, checks) in
+    grind (utf8, toks-is)

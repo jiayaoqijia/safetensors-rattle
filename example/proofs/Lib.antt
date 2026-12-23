@@ -7,7 +7,12 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from RattleGenerated.Prelude use length
 
-from Rattle.example.crate.needs use end_of-loop-entry-init-goal
+from Rattle.example.crate.needs use end_of-loop-entry-init-goal, write_checked-returns-goal
+from Rattle.safetensors.specs.Lemmas.RoundTrip use round-trip-count
+from Rattle.safetensors.specs.Format use read_metadata
+from RattleGenerated.Prelude use Err, Ok, Some, inl, inr, length, ℕ, ◌≡◌
+from Rattle.safetensors.types use Metadata
+from std.Path use ap, refl, sym, ◌∙◌
 from Rattle.safetensors.specs.Lemmas.Layout use walk-inside
 
 -- The file's invariant says that its tensors walk from 0 to the end of the data, and the lemma gives each one inside.
@@ -16,3 +21,26 @@ end_of-loop-entry-init known =
     let inside = walk-inside 0 0 (length known.args.st.now.data.now) known.args.st.now.metadata.tensors (omega)
       known.ranges.st-invariant.fits in
     grind (inside, known.into_iter.ensures.value, known.tensors.ensures.value, known.metadata.ensures.value)
+
+-- The file that `serialize` wrote reads back, by the round trip, with as many tensors; so `deserialize` accepts it.
+pub write_checked-returns {𝓁} : write_checked-returns-goal {𝓁}
+write_checked-returns known unique plain texts =
+    let file = known.in-Ok.field-0 in
+    let ser = sym known.serialize.ensures.value ∙ known.in-Ok.is in
+    let back = round-trip-count known.args.tensors known.args.metadata file unique plain texts ser in
+    let buf : known.deref.result.now ≡ file = known.deref.ensures.value in
+    let read-is : known.match-deserialize.read ≡ length known.args.tensors =
+      elim known.match-deserialize.branch [
+        | inl way ↦
+            let st = way.in-Ok-deserialize.field-0 in
+            let d = rw way.in-Ok-deserialize.is at known.deserialize.ensures.value in
+            let both : Ok (d.0, st.metadata) ≡ Ok (back.0, back.1) = sym d.1 ∙ ap read_metadata buf ∙ back.2 in
+            let pair : (d.0, st.metadata) ≡ (back.0, back.1) = cc (both) in
+            let same : st.metadata ≡ back.1 = ap (λ (x : ℕ × Metadata). x.1) pair in
+            way.read-is ∙ way.len-read.ensures.value ∙ ap (λ (m : Metadata). length m.tensors) same ∙ back.3
+        | inr way ↦
+            let d = rw way.in-Err-deserialize.is at known.deserialize.ensures.value in
+            let clash : Err way.in-Err-deserialize.field-0 ≡ Ok (back.0, back.1) = sym d ∙ ap read_metadata buf ∙ back.2 in
+            absurd (cc (clash))
+      ] in
+    rw (ser, read-is) refl

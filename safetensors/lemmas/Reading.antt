@@ -1,0 +1,197 @@
+-- Copyright 2026 The safetensors-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the reading machine does with the tokens that the writer makes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.safetensors.specs.Format use
+    Bytes, Tape, Token, comma, dtype_key, dtype_of, info_tokens, metadata_key, name, numbers, offsets_key, on_nums,
+    header_tokens, on_meta, on_top, pair_tokens, start, push_num, run, set_dtype, shape_key, spell, step, sym, tensor_tokens, usize_of
+from Rattle.safetensors.specs.Lemmas.Spelling use usize-spell
+from Rattle.safetensors.types use
+    Dtype, Machine, TensorInfo, BOOL, F4, F6_E2M3, F6_E3M2, U8, I8, F8_E5M2, F8_E4M3, F8_E8M0, F8_E4M3FNUZ, F8_E5M2FNUZ, I16, U16, F16, BF16, I32, U32, F32, C64, F64, I64, U64
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym as path_sym, ◌∙◌
+from Rattle.safetensors.specs.Lemmas.Layout use All
+
+pub run-append : (m : Machine) (a b : Tape) → run m (a ++ b) ≡ run (run m a) b
+run-append m [] b = refl
+run-append m (t ∷ ts) b = run-append (step m t) ts b
+
+pub dtype-name : (d : Dtype) → dtype_of (name d) ≡ Some d
+dtype-name BOOL = refl
+dtype-name F4 = refl
+dtype-name F6_E2M3 = refl
+dtype-name F6_E3M2 = refl
+dtype-name U8 = refl
+dtype-name I8 = refl
+dtype-name F8_E5M2 = refl
+dtype-name F8_E4M3 = refl
+dtype-name F8_E8M0 = refl
+dtype-name F8_E4M3FNUZ = refl
+dtype-name F8_E5M2FNUZ = refl
+dtype-name I16 = refl
+dtype-name U16 = refl
+dtype-name F16 = refl
+dtype-name BF16 = refl
+dtype-name I32 = refl
+dtype-name U32 = refl
+dtype-name F32 = refl
+dtype-name C64 = refl
+dtype-name F64 = refl
+dtype-name I64 = refl
+dtype-name U64 = refl
+
+-- Every number is below 2^64, as a `usize` is.
+abbrev pub Small : List ℕ → Type 0
+Small [] = ⊤
+Small (d ∷ ds) = (d < 2 ^ 64) × Small ds
+
+-- In mode 7 or 8 the machine reads numbers.
+abbrev pub InNums : Machine → Type 0
+InNums m = (m.mode ≡ 7) ⊎ (m.mode ≡ 8)
+
+pub to-nums : (m : Machine) (t : Token) → InNums m → step m t ≡ on_nums m t
+to-nums m t (inl seven) = grind_qf only (seven)
+to-nums m t (inr eight) = grind_qf only (eight)
+
+pub number-step : (m : Machine) (d : ℕ) → InNums m → d < 2 ^ 64
+    → step m (48, spell d) ≡ record m { nums = m.nums ++ [ d ] }
+number-step m d at small =
+    to-nums m (48, spell d) at ∙ ap (push_num m) (usize-spell d small)
+
+pub comma-step : (m : Machine) → InNums m → step m comma ≡ m
+comma-step m at = to-nums m comma at
+
+-- The numbers of a list go to `nums`, in order.
+pub nums-run : (m : Machine) (first : Bool) (ds : List ℕ) (rest : Tape) → InNums m → Small ds
+    → run m (numbers first ds ++ rest) ≡ run (record m { nums = m.nums ++ ds }) rest
+nums-run m first [] rest at small = ap (λ x. run (record m { nums = x }) rest) (path_sym (append-nil m.nums))
+nums-run m true (d ∷ ds) rest at small =
+    ap (λ x. run x (numbers false ds ++ rest)) (number-step m d at small.0)
+    ∙ nums-run (record m { nums = m.nums ++ [ d ] }) false ds rest at small.1
+    ∙ ap (λ x. run (record m { nums = x }) rest) (append_assoc m.nums [ d ] ds)
+nums-run m false (d ∷ ds) rest at small =
+    ap (λ x. run x ((48, spell d) ∷ (numbers false ds ++ rest))) (comma-step m at)
+    ∙ ap (λ x. run x (numbers false ds ++ rest)) (number-step m d at small.0)
+    ∙ nums-run (record m { nums = m.nums ++ [ d ] }) false ds rest at small.1
+    ∙ ap (λ x. run (record m { nums = x }) rest) (append_assoc m.nums [ d ] ds)
+
+pub top-step : (m : Machine) (t : Token) → m.mode ≡ 1 → step m t ≡ on_top m t
+top-step m t one = grind_qf only (one)
+
+pub open-step : (m : Machine) (label : Bytes) → list_eq eqb label metadata_key ≡ false
+    → step (record m { mode = 2; key = label }) (sym 123)
+      ≡ record m { mode = 5; key = label; dtype = None; shape = None; offsets = None }
+open-step m label other = grind_qf only (other)
+
+-- After a tensor's label in the header object, its object: it joins the members.
+pub info-run : (m : Machine) (label : Bytes) (t : TensorInfo) (rest : Tape) → m.mode ≡ 1
+    → list_eq eqb label metadata_key ≡ false → Small t.shape → t.data_offsets.0 < 2 ^ 64 → t.data_offsets.1 < 2 ^ 64
+    → run m ((34, label) ∷ sym 58 ∷ (info_tokens t ++ rest))
+      ≡ run (record m { mode = 1; key = label; field = offsets_key; dtype = Some t.dtype; shape = None;
+               offsets = Some t.data_offsets; nums = []; members = m.members ++ [ (label, t) ] }) rest
+info-run m label t rest one other small o0 o1 =
+    let m1 = record m { mode = 2; key = label } in
+    let m3 = record m { mode = 5; key = label; dtype = None; shape = None; offsets = None } in
+    let m4 = record m3 { mode = 6; field = dtype_key } in
+    let m7 = record m3 { mode = 7; field = shape_key; dtype = Some t.dtype; nums = [] } in
+    let m8 = record m3 { mode = 8; field = offsets_key; dtype = Some t.dtype; shape = Some t.shape; nums = [] } in
+    let I2 : Tape = [ sym 93, comma, (34, offsets_key), sym 58, sym 91, (48, spell t.data_offsets.0), comma,
+         (48, spell t.data_offsets.1), sym 93, sym 125 ] in
+    let W : Tape = (34, dtype_key) ∷ sym 58 ∷ (34, name t.dtype) ∷ comma ∷ (34, shape_key) ∷ sym 58 ∷ sym 91
+         ∷ ((numbers true t.shape ++ I2) ++ rest) in
+    let W' : Tape = comma ∷ (34, shape_key) ∷ sym 58 ∷ sym 91 ∷ ((numbers true t.shape ++ I2) ++ rest) in
+    let after0 : Tape = comma ∷ (48, spell t.data_offsets.1) ∷ sym 93 ∷ sym 125 ∷ rest in
+    let after1 : Tape = sym 93 ∷ sym 125 ∷ rest in
+    ap (λ x. run x (sym 58 ∷ (info_tokens t ++ rest))) (top-step m (34, label) one)
+    ∙ ap (λ x. run x W) (open-step m label other)
+    ∙ ap (λ x. run x W') (ap (set_dtype m4) (dtype-name t.dtype))
+    ∙ ap (run m7) (append_assoc (numbers true t.shape) I2 rest)
+    ∙ nums-run m7 true t.shape (I2 ++ rest) (inl refl) small
+    ∙ ap (λ x. run x after0) (number-step m8 t.data_offsets.0 (inr refl) o0)
+    ∙ ap (λ x. run x after1)
+        (number-step (record m8 { nums = [ t.data_offsets.0 ] }) t.data_offsets.1 (inr refl) o1)
+
+-- A tensor that the writer can name: not `__metadata__`, and with numbers that a `usize` holds.
+abbrev pub Fit : Bytes × TensorInfo → Type 0
+Fit p = (list_eq eqb p.0 metadata_key ≡ false) × Small p.1.shape × (p.1.data_offsets.0 < 2 ^ 64)
+    × (p.1.data_offsets.1 < 2 ^ 64)
+
+pub tensors-run : (m : Machine) (first : Bool) (ps : List (Bytes × TensorInfo)) (rest : Tape) → m.mode ≡ 1
+    → All Fit ps
+    → (m' : Machine) × (run m (tensor_tokens first ps ++ rest) ≡ run m' rest) × (m'.mode ≡ 1)
+      × (m'.meta_seen ≡ m.meta_seen) × (m'.meta ≡ m.meta) × (m'.members ≡ m.members ++ ps)
+tensors-run m first [] rest one fit = (m, refl, one, refl, refl, path_sym (append-nil m.members))
+tensors-run m first (p ∷ ps) rest one fit =
+    let m1 = record m { mode = 1; key = p.0; field = offsets_key; dtype = Some p.1.dtype; shape = None;
+               offsets = Some p.1.data_offsets; nums = []; members = m.members ++ [ p ] } in
+    let tail = info_tokens p.1 ++ (tensor_tokens false ps ++ rest) in
+    let info : run m ((34, p.0) ∷ sym 58 ∷ tail) ≡ run m1 (tensor_tokens false ps ++ rest) =
+      info-run m p.0 p.1 (tensor_tokens false ps ++ rest) one fit.0.0 fit.0.1 fit.0.2 fit.0.3 in
+    let later = tensors-run m1 false ps rest refl fit.1 in
+    let into : run m (tensor_tokens first (p ∷ ps) ++ rest) ≡ run m ((34, p.0) ∷ sym 58 ∷ tail) =
+      go first (ap (λ x. run m ((34, p.0) ∷ sym 58 ∷ x)) (append_assoc (info_tokens p.1) (tensor_tokens false ps) rest)) in
+    (later.0, into ∙ info ∙ later.1, later.2, later.3, later.4,
+      later.5 ∙ append_assoc m.members [ p ] ps)
+  where
+    go : (f : Bool)
+        → run m ((34, p.0) ∷ sym 58 ∷ ((info_tokens p.1 ++ tensor_tokens false ps) ++ rest))
+          ≡ run m ((34, p.0) ∷ sym 58 ∷ (info_tokens p.1 ++ (tensor_tokens false ps ++ rest)))
+        → run m (tensor_tokens f (p ∷ ps) ++ rest) ≡ run m ((34, p.0) ∷ sym 58 ∷ (info_tokens p.1 ++ (tensor_tokens false ps ++ rest)))
+    go true e = e
+    go false e = ap (λ x. run x ((34, p.0) ∷ sym 58 ∷ ((info_tokens p.1 ++ tensor_tokens false ps) ++ rest)))
+        (top-step m comma one) ∙ e
+
+pub meta-step : (m : Machine) (t : Token) → m.mode ≡ 3 → step m t ≡ on_meta m t
+meta-step m t three = grind_qf only (three)
+
+-- The strings of `__metadata__` go to `meta`, in order.
+pub pairs-run : (m : Machine) (first : Bool) (ps : List (Bytes × Bytes)) (rest : Tape) → m.mode ≡ 3
+    → (m' : Machine) × (run m (pair_tokens first ps ++ rest) ≡ run m' rest) × (m'.mode ≡ 3)
+      × (m'.meta_seen ≡ m.meta_seen) × (m'.meta ≡ m.meta ++ ps) × (m'.members ≡ m.members)
+pairs-run m first [] rest three = (m, refl, three, refl, path_sym (append-nil m.meta), refl)
+pairs-run m first (p ∷ ps) rest three =
+    let m1 = record m { mode = 3; field = p.0; meta = m.meta ++ [ p ] } in
+    let tail : Tape = (34, p.0) ∷ sym 58 ∷ (34, p.1) ∷ (pair_tokens false ps ++ rest) in
+    let pair : run m tail ≡ run m1 (pair_tokens false ps ++ rest) =
+      ap (λ x. run x (sym 58 ∷ (34, p.1) ∷ (pair_tokens false ps ++ rest))) (meta-step m (34, p.0) three) in
+    let later = pairs-run m1 false ps rest refl in
+    (later.0, go first later.0 (pair ∙ later.1), later.2, later.3, later.4 ∙ append_assoc m.meta [ p ] ps, later.5)
+  where
+    go : (f : Bool) (x : Machine) → run m ((34, p.0) ∷ sym 58 ∷ (34, p.1) ∷ (pair_tokens false ps ++ rest)) ≡ run x rest
+        → run m (pair_tokens f (p ∷ ps) ++ rest) ≡ run x rest
+    go true x e = e
+    go false x e = ap (λ y. run y ((34, p.0) ∷ sym 58 ∷ (34, p.1) ∷ (pair_tokens false ps ++ rest))) (meta-step m comma three) ∙ e
+
+abbrev pub flag : Option (List (Bytes × Bytes)) → ℕ
+flag None = 0
+flag (Some _) = 2
+
+abbrev pub listed : Option (List (Bytes × Bytes)) → List (Bytes × Bytes)
+listed None = []
+listed (Some ps) = ps
+
+-- The machine accepts the writer's header, with its strings and its tensors in the order written.
+pub header-run : (meta : Option (List (Bytes × Bytes))) (ts : List (Bytes × TensorInfo)) → All Fit ts
+    → (F : Machine) × (run start (header_tokens meta ts) ≡ F) × (F.mode ≡ 10) × (F.meta_seen ≡ flag meta)
+      × (F.meta ≡ listed meta) × (F.members ≡ ts)
+header-run None ts fit =
+    let m1 = record start { mode = 1 } in
+    let r = tensors-run m1 true ts [ sym 125 ] refl fit in
+    (record r.0 { mode = 10 }, r.1 ∙ top-step r.0 (sym 125) r.2, refl, r.3, r.4, r.5)
+header-run (Some ps) ts fit =
+    let m3 = record start { mode = 3; key = metadata_key; meta_seen = 2 } in
+    let X : Tape = tensor_tokens false ts ++ [ sym 125 ] in
+    let p = pairs-run m3 true ps (sym 125 ∷ X) refl in
+    let m1 = record p.0 { mode = 1 } in
+    let r = tensors-run m1 false ts [ sym 125 ] refl fit in
+    (record r.0 { mode = 10 },
+      ap (run m3) (append_assoc (pair_tokens true ps ++ [ sym 125 ]) (tensor_tokens false ts) [ sym 125 ])
+        ∙ ap (run m3) (append_assoc (pair_tokens true ps) [ sym 125 ] X) ∙ p.1
+        ∙ ap (λ x. run x X) (meta-step p.0 (sym 125) p.2) ∙ r.1 ∙ top-step r.0 (sym 125) r.2,
+      refl, r.3 ∙ p.3, r.4 ∙ p.4, r.5 ∙ ap (λ x. x ++ ts) p.5)
